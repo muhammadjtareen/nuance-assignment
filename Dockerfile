@@ -2,7 +2,13 @@
 FROM node:22-slim AS web
 WORKDIR /web
 COPY frontend/package.json frontend/package-lock.json ./
-RUN npm ci
+# Lockfile was made with npm 11; the image ships npm 10, which crashed here
+# ("Exit handler never called"). Match it, skip audit/fund network calls, and
+# retry flaky fetches.
+RUN npm install -g npm@11 \
+ && npm config set fetch-retries 5 \
+ && npm config set fetch-retry-mintimeout 20000 \
+ && npm ci --no-audit --no-fund
 COPY frontend/ ./
 RUN npm run build
 
