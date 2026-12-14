@@ -166,10 +166,10 @@ function GaveAway({ result, noticed }: { result: Result; noticed: string[] }) {
   for (const e of result.evidence) if (e.kind === "trap" && e.verdict === "contradicts") rows.push(e.claim_true ? `You denied something true about ${e.label}.` : `You agreed with a bluff about ${e.label}.`);
   const f = result.face;
   if (f) {
-    if (f.smiles >= 1) rows.push(`You smiled ${f.smiles} time${f.smiles === 1 ? "" : "s"} while answering${f.tainted.length ? ` (${f.tainted.slice(0, 3).join(", ")})` : ""}, which gave you away.`);
-    if (f.brows >= 1) rows.push(`You raised your eyebrows ${f.brows} time${f.brows === 1 ? "" : "s"} when pressed.`);
-    if (f.tense >= 1) rows.push(`Your face tightened ${f.tense} time${f.tense === 1 ? "" : "s"}.`);
-    if (f.away >= 1) rows.push(`You turned away from the camera ${f.away} time${f.away === 1 ? "" : "s"} (${f.away_s} seconds).`);
+    if (f.smiles >= 1) rows.push(`You smiled ${f.smiles} time${f.smiles === 1 ? "" : "s"} while giving wrong or off-story answers${f.tainted.length ? ` (${f.tainted.slice(0, 3).join(", ")})` : ""}, which gave you away.`);
+    if (f.brows >= 1) rows.push(`You raised your eyebrows ${f.brows} time${f.brows === 1 ? "" : "s"} while giving wrong or off-story answers.`);
+    if (f.tense >= 1) rows.push(`Your face tightened ${f.tense} time${f.tense === 1 ? "" : "s"} while giving wrong or off-story answers.`);
+    if (f.away >= 1) rows.push(`You turned away from the camera ${f.away} time${f.away === 1 ? "" : "s"} (${f.away_s} seconds) while giving wrong or off-story answers.`);
   }
   if (result.hesitations && result.hesitations.count > 0) rows.push(`You took more than four seconds to start answering ${result.hesitations.count} time${result.hesitations.count === 1 ? "" : "s"}.`);
   if (t && t.hedges >= 2) rows.push(`You hedged ${t.hedges} times${Object.keys(t.hedge_terms).length ? ` (${Object.keys(t.hedge_terms).slice(0, 2).join(", ")})` : ""}.`);
