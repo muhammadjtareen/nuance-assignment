@@ -404,9 +404,11 @@ export function App() {
         <section className="cork" aria-live="polite">
           {g.phase === "idle" && (
             <div className="panel cover">
-              <p className="stampline">Confidential · Interview room 3</p>
-              <h2 className="panel__title">Something small has gone missing, and you were the last one seen nearby.</h2>
-              <p>You have an alibi. You'll get {CARD_MS / 1000} seconds to learn it, and then Detective Mira will question you out loud. She leads, she doesn't let up, and she has the record in front of her.</p>
+              <p className="stampline">Welcome · Interview room 3</p>
+              <h2 className="hero">The Perfect Alibi</h2>
+              <p className="hero__tag">Become the perfect criminal.</p>
+              <p>Something small and silly has gone missing, and you are the prime suspect. You get {CARD_MS / 1000} seconds to learn your alibi. Then Detective Mira, an AI character with a face, a voice and a very low opinion of you, questions you out loud. Keep your story straight, keep your nerve, and walk out a free person. It takes about five minutes.</p>
+              <h3 className="rules__title">How to beat her</h3>
               <ul className="rules">
                 <li>Answer fast, in your own words: about 20 seconds is plenty. She has another meeting at the five-minute mark.</li>
                 <li>Get something wrong and she puts the record in front of you.</li>

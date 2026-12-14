@@ -360,3 +360,6 @@ text.sk-ink--ok, text.sk-ink--bad, text.sk-ink--meh, text.sk-ink--ghost { stroke
 .gate__meter { grid-column: 1 / -1; height: 8px; background: rgba(0, 0, 0, 0.2); border-radius: 4px; overflow: hidden; }
 .gate__meter i { display: block; height: 100%; background: #2f8f56; transition: width 0.08s linear; }
 .gate__error { color: var(--stamp-red); font-weight: 600; margin: 6px 0; }
+.hero { margin: 4px 0 0; font-family: var(--type); font-size: clamp(30px, 4.4vw, 46px); letter-spacing: 0.02em; line-height: 1.05; }
+.hero__tag { margin: 2px 0 12px; font-family: var(--type); font-size: 18px; letter-spacing: 0.06em; color: var(--stamp-red); text-transform: uppercase; }
+.rules__title { margin: 12px 0 2px; font-family: var(--type); font-size: 14px; letter-spacing: 0.12em; text-transform: uppercase; }
