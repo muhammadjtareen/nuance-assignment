@@ -62,7 +62,7 @@ NITPICKS = {
     "vague": ['"{w}". That tells me nothing. {x}', 'You said "{w}". I need something I can check. {x}', '"{w}"? Be specific. {x}'],
 }
 PROBES = {
-    "stumble": ["You keep stumbling over your words. Any reason for that?", "You are tripping over your own words. Why is that?", "Why are you struggling to get your words out?"],
+    "stumble": ["You keep stumbling over your words. Any reason for that?", "You are tripping over your own words. Why is that?"],
     "slow": ["You took a long time to answer that. Any reason?", "That was a very long pause. What were you thinking about?", "Why did you need so long to answer that?"],
 }
 CHARGES = {
@@ -799,7 +799,7 @@ class Game:
             if total >= 97:
                 return "The Perfect Alibi"
             if (t.get("fillers", 0) + t.get("restarts", 0)) >= 6:
-                return "Cleared, but sweating"
+                return "Cleared, but shaky"
             return "The Novelist" if (card.get("story") or {}).get("score", 0) >= 8 else "Cool Customer"
         if any(len(v) > 1 for v in self._seen.values()):
             return "The Shapeshifter"

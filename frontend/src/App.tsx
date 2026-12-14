@@ -384,8 +384,8 @@ export function App() {
             <div className="mirror__glare" aria-hidden="true" />
             {seated && <div className="mirror__voice"><Waveform read={() => g.fx.current.avatar()} color="#f3d58b" label="Detective Mira's voice" /></div>}
             <Slam id={slam.id} tone={slam.tone} text={slam.text} />
-            {g.callEnded && <div className="mirror__empty"><span>Mira has left the room.</span><small>The interview is over.</small></div>}
-            {!seated && (
+            {(g.callEnded || g.phase === "ended") && <div className="mirror__empty"><span>Mira has left the room.</span><small>The interview is over.</small></div>}
+            {!seated && !g.callEnded && g.phase !== "ended" && (
               <div className="mirror__empty"><span>The glass is dark.</span><small>{g.phase === "briefing" ? "Detective Mira is on her way in. Learn your evening." : "Someone is on the other side."}</small></div>
             )}
             {g.notice && <div className="mirror__notice" role="status">{g.notice}</div>}

@@ -294,11 +294,14 @@ export function useGame() {
       clearTimer(r, "speechGuard");
       r.verdictAt = performance.now();
       r.verdictHeard = false;
-      if (r.avatarSpeaking) void r.conv.sendInterfaceEvent({ type: "session.output_audio.interrupt" }).catch(() => undefined);
-      trace(r, "say", { text: text.slice(0, 500), queued: false, verdict: true });
-      send(r, text);
-      // Not heard in 8 seconds: say it again; give up on the voice (the page shows it) and hang up after 45.
-      setTimer(r, "verdictRetry", 8000, () => {
+      const wasSpeaking = r.avatarSpeaking;
+      if (wasSpeaking) void r.conv.sendInterfaceEvent({ type: "session.output_audio.interrupt" }).catch(() => undefined);
+      trace(r, "say", { text: text.slice(0, 500), queued: false, verdict: true, interrupted: wasSpeaking });
+      // After an interrupt the new reply must come after it, or it is thrown away with the old one (a real game lost 8 seconds to this).
+      if (wasSpeaking) window.setTimeout(() => isCurrent(r) && send(r, text), 700);
+      else send(r, text);
+      // Not heard in 5 seconds: say it again; give up on the voice (the page shows it) and hang up after 45.
+      setTimer(r, "verdictRetry", 5000, () => {
         if (r.verdictHeard) return;
         trace(r, "verdict-retry");
         send(r, text);
@@ -450,7 +453,7 @@ export function useGame() {
       trace(r, "intro-done", { tries: r.introTries, forced });
       void r.conv.append("thinking", "intro_done = true. You have introduced yourself and the case; do not introduce yourself again. Now interrogate.").catch(() => undefined);
       if (r.cameraOn) {
-        void r.conv.append("thinking", "Standing rule for this interview: whenever you cannot clearly see the whole of the guest's face on camera (only their forehead, half the face, covered by a hand or hair, out of frame, or too dark), say so in one short sharp sentence as a detective would, for example: I can only see your forehead, show me your face. Say it again only if the framing changes. Throughout the interview you also read nervous tells like a detective: whenever you clearly see the guest sweating, flushed, wiping their brow, swallowing hard, fidgeting or looking flustered, say so in one short sentence starting with I notice, as a challenge and never as proof, for example: I notice you are sweating. Nervous? Never comment on their looks, age, weight or health, never name a medical or emotional cause, and never give advice. The framing remark is about the camera, never about how they look.").catch(() => undefined);
+        void r.conv.append("thinking", "Standing rule for this interview: whenever you cannot clearly see the whole of the guest's face on camera (only their forehead, half the face, covered by a hand or hair, out of frame, or too dark), say so in one short sharp sentence as a detective would, for example: I can only see your forehead, show me your face. Say it again only if the framing changes. Throughout the interview you also read behaviour like a detective: when you clearly see the guest glancing away, fidgeting, hesitating or avoiding the camera, say so in one short sentence starting with I notice, as a challenge and never as proof. Never comment on their looks, age, body or feelings, and never give advice. The framing remark is about the camera, never about how they look.").catch(() => undefined);
       }
       const lead = r.cameraOn
         ? "First, look at the guest. If you cannot clearly see their whole face (only a forehead, half a face, covered, out of frame, or too dark), say so in one sharp sentence, for example: I can only see your forehead. Show me your face. If you can see them fine, say nothing about it. Then "
