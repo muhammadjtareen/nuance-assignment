@@ -292,7 +292,7 @@ async def game_answer(game_id: str, body: Answer):
     beat = game.next_beat(now).to_dict()  # after an unclear answer this is the same question, pressed once more
     entries = [e.__dict__ for e in game.entries]
     # She may remark on the guest's face at the dramatic moments, and now and then otherwise (never two in a row).
-    observe = beat["kind"] in ("confront", "trap", "revision") or random.Random(f"{game.case.seed}:look:{len(entries)}").random() < 0.5
+    observe = beat["kind"] in ("confront", "trap", "revision") or random.Random(f"{game.case.seed}:look:{len(entries)}").random() < 0.85
     if len(entries) == 1:
         observe = True  # an early look, so a hidden or badly framed face is noticed straight away
     if beat.get("rapid") or (beat.get("exhibit") or {}).get("kind") == "Your own words":
