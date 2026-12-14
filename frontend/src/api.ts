@@ -193,6 +193,8 @@ function explainCode(status: number, code: string | null, retry: number | null):
     case "busy":
     case "unavailable":
       return { title: "Detective Mira is busy", detail: "Nuance has no free seat right now. Nothing was used.", retryable: true, waitSeconds: retry ?? 3 };
+    case "rate_limited":
+      return { title: "Slow down a moment", detail: "You pressed Start a lot in a short time. Wait a few seconds, then try again.", retryable: true, waitSeconds: retry ?? 10 };
     case "concurrency_limit":
     case "start_limit":
       return { title: "Too many games right now", detail: "The hourly or simultaneous limit is reached. Try again shortly.", retryable: true, waitSeconds: retry };

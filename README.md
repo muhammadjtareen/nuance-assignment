@@ -34,3 +34,8 @@ Docker works too: `docker build -t alibi . && docker run -p 8000:10000 --env-fil
 
 - The game's state lives in memory, so a server restart ends games in progress (the page says so).
 - Environment: `NUANCE_API_KEY` (required), `PERSONA_ID` (optional). `GET /api/health` is the health check.
+
+## Deploy and roll back
+
+The live service is defined in `render.yaml` (one Docker web service, `NUANCE_API_KEY` as a host secret). Every push to `main` deploys, and the page footer shows the short commit hash it is running.
+To roll back a bad release: Render dashboard, the service, Events, then Rollback on the previous deploy (about a minute). To roll back in git as well: `git revert <hash> && git push`.

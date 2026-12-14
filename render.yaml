@@ -1,0 +1,12 @@
+# The deployment, as code. Render reads this as a Blueprint; the live service was created from the same Dockerfile.
+# The Nuance key is never in git: it is set as a secret in the Render dashboard (sync: false).
+services:
+  - type: web
+    name: nuance-assignment
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeploy: true        # every push to the default branch deploys; roll back from the dashboard (Events > Rollback)
+    envVars:
+      - key: NUANCE_API_KEY
+        sync: false

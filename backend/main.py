@@ -36,6 +36,35 @@ log = logging.getLogger("uvicorn.error")
 app = FastAPI(title="The Perfect Alibi")
 store = GameStore()
 
+# A simple per-visitor limit on the two routes that start things (a game, a Nuance session token), so one
+# visitor mashing Start cannot burn the shared key. In memory: with several instances each would count alone.
+RATE_LIMITED = {("POST", "/api/nuance-token"), ("POST", "/api/game/new")}
+RATE_MAX, RATE_WINDOW_S = 12, 60
+_hits: dict[str, list[float]] = {}
+
+
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "")
+    return (forwarded.split(",")[0].strip() or (request.client.host if request.client else "unknown"))[:64]
+
+
+@app.middleware("http")
+async def rate_limit(request: Request, call_next):
+    if (request.method, request.url.path) in RATE_LIMITED:
+        now = time.monotonic()
+        key = f"{_client_ip(request)}:{request.url.path}"
+        recent = [t for t in _hits.get(key, []) if now - t < RATE_WINDOW_S]
+        if len(recent) >= RATE_MAX:
+            wait = max(1, int(RATE_WINDOW_S - (now - recent[0])))
+            _hits[key] = recent
+            return JSONResponse({"error": "rate_limited", "retry_after_seconds": wait}, status_code=429, headers={"Retry-After": str(wait)})
+        recent.append(now)
+        _hits[key] = recent
+        if len(_hits) > 5000:  # bounded memory
+            for k in [k for k, v in _hits.items() if not v or now - v[-1] > RATE_WINDOW_S][:2500]:
+                _hits.pop(k, None)
+    return await call_next(request)
+
 
 def _commit() -> str:
     """Short hash of the code that is running (Render sets RENDER_GIT_COMMIT)."""
@@ -136,10 +165,12 @@ class Turn(BaseModel):
 
 
 class Answer(BaseModel):
-    slot: str | None = None
-    verdict: str
-    quote: str
-    latency_ms: int | None = None
+    """What the persona's tool reports. The persona's backend model writes these, so every field is bounded."""
+
+    slot: str | None = Field(default=None, max_length=40)
+    verdict: str = Field(max_length=20)
+    quote: str = Field(max_length=600)
+    latency_ms: int | None = Field(default=None, ge=0, le=600_000)
 
 
 class BeatRequest(BaseModel):

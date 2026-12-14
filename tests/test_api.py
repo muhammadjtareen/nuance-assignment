@@ -13,6 +13,9 @@ client = TestClient(app)
 
 
 def new_game():
+    from backend import main
+
+    main._hits.clear()  # many games in one test is fine; the limiter has its own test
     body = client.post("/api/game/new").json()
     return body["game_id"], body
 
@@ -235,3 +238,49 @@ def test_every_game_opens_by_introducing_her_and_naming_the_accusation():
         assert opening.index("prime suspect") < opening.index("The case is") < opening.index("Then ask, exactly")
         seen_closers.add(opening.split('prime suspect. ')[1].split('The case is')[0].strip() or opening.split("alibi")[0][-30:])
     assert len(body["prompts"]["opening"]) < 1900
+
+
+def test_starting_over_and_over_is_rate_limited_with_plain_data():
+    from backend import main
+
+    main._hits.clear()
+    codes = [client.post("/api/game/new").status_code for _ in range(main.RATE_MAX + 2)]
+    assert codes[: main.RATE_MAX] == [200] * main.RATE_MAX and codes[-1] == 429
+    r = client.post("/api/game/new")
+    assert r.json()["error"] == "rate_limited" and r.json()["retry_after_seconds"] >= 1 and "retry-after" in r.headers
+    main._hits.clear()
+
+
+def test_the_tool_report_is_bounded():
+    gid, body = new_game()
+    too_long = client.post(f"/api/game/{gid}/answer", json={"verdict": "matches", "quote": "x" * 5000})
+    bad_latency = client.post(f"/api/game/{gid}/answer", json={"verdict": "matches", "quote": "ok", "latency_ms": -5})
+    bad_verdict = client.post(f"/api/game/{gid}/answer", json={"verdict": "banana", "quote": "ok"})
+    assert too_long.status_code == 422 and bad_latency.status_code == 422 and bad_verdict.status_code == 422
+
+
+def test_a_refused_token_reaches_the_page_with_the_upstream_code(monkeypatch):
+    import httpx
+
+    class Fake:
+        def __init__(self, status, body):
+            self.status_code, self._body, self.is_success, self.text = status, body, status < 300, str(body)
+
+        def json(self):
+            return self._body
+
+    for status, body in ((429, {"code": "credits_spent", "renews_at": "tomorrow"}), (503, {"code": "capacity_unavailable", "retry_after_seconds": 5}), (403, {"code": "policy_curfew"})):
+        class Client:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                return False
+
+            async def post(self, *a, **k):
+                return Fake(status, body)
+
+        monkeypatch.setenv("NUANCE_API_KEY", "test")
+        monkeypatch.setattr(httpx, "AsyncClient", lambda **k: Client())
+        r = client.post("/api/nuance-token")
+        assert r.status_code == status and r.json()["code"] == body["code"] and "NUANCE_API_KEY" not in r.text

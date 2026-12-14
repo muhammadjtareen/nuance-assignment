@@ -703,6 +703,16 @@ export function useGame() {
         }
         if (type === "session.input_transcript.delta") return;
         if (type === "session.delegation.created") {
+          // She took the answer and is working on it: waiting on her is right, so the nudge waits for the API's
+          // own signal (a tool call, or "delegation_cancelled") and only falls back to a long timer.
+          clearTimer(r, "nudge");
+          if (r.stage === "interview" && r.pendingKind) setTimer(r, "nudge", 12_000, () => void chase(r));
+        }
+        if (type === "info" && event.code === "delegation_cancelled" && r.stage === "interview" && r.pendingKind) {
+          clearTimer(r, "nudge");
+          void chase(r); // she dropped the answer before reporting it: ask her to report now
+        }
+        if (type === "session.delegation.created") {
           // The persona otherwise improvises a "wait line" while the backend works, then speaks the real
           // reply 3-5 seconds later, often over the guest. An empty thinking line turns it off (per the docs).
           void r.conv.append("thinking", "").catch((e) => trace(r, "append-failed", { error: String(e) }));
