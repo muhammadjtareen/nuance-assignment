@@ -65,6 +65,8 @@ type Run = {
   verdictHeard: boolean; // she has started speaking the verdict
   closing: boolean; // we are hanging up after the goodbye
   verdictAt: number | null;
+  verdictText: string;
+  verdictResends: number;
   reacted: Record<string, number>; // when she last reacted to each kind of event
   hiddenAt: number | null;
   walkedOut: boolean;
@@ -302,14 +304,20 @@ export function useGame() {
       r.queued = null;
       r.speechPending = false;
       clearTimer(r, "speechGuard");
-      r.verdictAt = performance.now();
+      r.verdictAt = null; // set when the verdict is really sent, so a reaction that is still playing is not mistaken for it
       r.verdictHeard = false;
+      r.verdictText = text;
       const wasSpeaking = r.avatarSpeaking;
       if (wasSpeaking) void r.conv.sendInterfaceEvent({ type: "session.output_audio.interrupt" }).catch(() => undefined);
       trace(r, "say", { text: text.slice(0, 500), queued: false, verdict: true, interrupted: wasSpeaking });
       // After an interrupt the new reply must come after it, or it is thrown away with the old one (a real game lost 8 seconds to this).
-      if (wasSpeaking) window.setTimeout(() => isCurrent(r) && send(r, text), 700);
-      else send(r, text);
+      const go = () => {
+        if (!isCurrent(r)) return;
+        r.verdictAt = performance.now();
+        send(r, text);
+      };
+      if (wasSpeaking) window.setTimeout(go, 700);
+      else go();
       // Not heard in 5 seconds: say it again; give up on the voice (the page shows it) and hang up after 45.
       setTimer(r, "verdictRetry", 5000, () => {
         if (r.verdictHeard) return;
@@ -688,6 +696,8 @@ export function useGame() {
         verdictHeard: false,
         closing: false,
         verdictAt: null,
+        verdictText: "",
+        verdictResends: 0,
         reacted: {},
         hiddenAt: null,
         walkedOut: false,
@@ -820,7 +830,21 @@ export function useGame() {
         }
         if (type === "session.output_audio.done") {
           // The verdict and goodbye are finished: hang up so the call stops using the persona's time.
-          if (r.stage === "done" && r.verdictHeard && event.reason === "completed") setTimer(r, "closeCall", 1500, () => void closeCall(r));
+          // Hang up only after the goodbye itself (every verdict and cutoff line ends with "Goodbye"), never after a short reaction.
+          if (r.stage === "done" && r.verdictHeard && event.reason === "completed" && /goodbye/i.test(r.outText)) setTimer(r, "closeCall", 1500, () => void closeCall(r));
+          // The verdict was cut off before the goodbye (the guest spoke over it): say it once more.
+          if (r.stage === "done" && r.verdictHeard && event.reason === "interrupted" && !/goodbye/i.test(r.outText) && r.verdictResends < 1) {
+            r.verdictResends += 1;
+            trace(r, "verdict-resend");
+            r.verdictHeard = false;
+            r.outText = "";
+            window.setTimeout(() => {
+              if (!isCurrent(r)) return;
+              r.verdictAt = performance.now();
+              send(r, r.verdictText);
+            }, 500);
+            return;
+          }
           if (r.outText.trim()) trace(r, "persona", { text: r.outText.trim(), reason: event.reason ?? null });
           // What she said she saw on the guest's face, in her own words, for the end screen.
           for (const m of r.outText.match(/I notice[^.?!]*[.?!]?|I can only see[^.?!]*[.?!]?|I can see you now[^.?!]*[.?!]?/gi) ?? []) {
