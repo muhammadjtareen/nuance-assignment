@@ -363,3 +363,7 @@ text.sk-ink--ok, text.sk-ink--bad, text.sk-ink--meh, text.sk-ink--ghost { stroke
 .hero { margin: 4px 0 0; font-family: var(--type); font-size: clamp(30px, 4.4vw, 46px); letter-spacing: 0.02em; line-height: 1.05; }
 .hero__tag { margin: 2px 0 12px; font-family: var(--type); font-size: 18px; letter-spacing: 0.06em; color: var(--stamp-red); text-transform: uppercase; }
 .rules__title { margin: 12px 0 2px; font-family: var(--type); font-size: 14px; letter-spacing: 0.12em; text-transform: uppercase; }
+.hero__line { margin: 0 0 14px; font-size: 17px; }
+.cover--welcome { text-align: center; padding-top: 28px; padding-bottom: 28px; }
+.cover--welcome .actions { justify-content: center; }
+.linklike { background: none; border: 0; padding: 0; color: var(--stamp-red); text-decoration: underline; cursor: pointer; font: inherit; }

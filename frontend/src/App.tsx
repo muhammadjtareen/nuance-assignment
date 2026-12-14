@@ -328,6 +328,8 @@ export function App() {
   const asked = entries.filter((e) => e.kind === "ask");
   const hard = entries.filter((e) => e.kind !== "ask");
   const [sound, setSound] = useState(true);
+  const [step, setStep] = useState<"welcome" | "brief">("welcome");
+  const [showRules, setShowRules] = useState(false);
   useEffect(() => setMuted(!sound), [sound]);
   useEffect(() => {
     if (g.phase === "briefing") initSound();
@@ -402,22 +404,36 @@ export function App() {
         </section>
 
         <section className="cork" aria-live="polite">
-          {g.phase === "idle" && (
-            <div className="panel cover">
+          {g.phase === "idle" && step === "welcome" && (
+            <div className="panel cover cover--welcome">
               <p className="stampline">Welcome · Interview room 3</p>
               <h2 className="hero">The Perfect Alibi</h2>
               <p className="hero__tag">Become the perfect criminal.</p>
-              <p>Something small and silly has gone missing, and you are the prime suspect. You get {CARD_MS / 1000} seconds to learn your alibi. Then Detective Mira, an AI character with a face, a voice and a very low opinion of you, questions you out loud. Keep your story straight, keep your nerve, and walk out a free person. It takes about five minutes.</p>
-              <h3 className="rules__title">How to beat her</h3>
-              <ul className="rules">
-                <li>Answer fast, in your own words: about 20 seconds is plenty. She has another meeting at the five-minute mark.</li>
-                <li>Get something wrong and she puts the record in front of you.</li>
-                <li>Change your story and she quotes you back to yourself.</li>
-                <li>Ums, long pauses and hedging are counted.</li>
-                <li>At the end you're scored on how well you answered, your detail, and how convincing you were. 85 or more and you walk.</li>
-              </ul>
-              <p className="small">Needs your microphone. Your camera is optional, but she may comment on what she sees, or on what she can't. About five minutes.</p>
+              <p className="hero__line">Five minutes. One detective. A story you have to sell.</p>
+              <div className="actions"><button className="btn" onClick={() => setStep("brief")}>Begin</button></div>
+            </div>
+          )}
+
+          {g.phase === "idle" && step === "brief" && (
+            <div className="panel cover">
+              <p className="stampline">The case</p>
+              <h2 className="panel__title">You are the prime suspect.</h2>
+              <p>Something small and silly has gone missing. You get {CARD_MS / 1000} seconds to learn your alibi, then Detective Mira, an AI character with a face, a voice and a very low opinion of you, questions you out loud. Keep your story straight and walk out a free person. About five minutes.</p>
+              <p className="small">
+                <button className="linklike" aria-expanded={showRules} onClick={() => setShowRules((v) => !v)}>{showRules ? "Hide the rules" : "Read the rules"}</button>
+              </p>
+              {showRules && (
+                <ul className="rules">
+                  <li>Answer fast, in your own words: about 20 seconds is plenty. She has another meeting at the five-minute mark.</li>
+                  <li>Get something wrong and she puts the record in front of you. Some of her claims are true, some are bluffs.</li>
+                  <li>Change your story and she quotes you back to yourself.</li>
+                  <li>Ums, long pauses and hedging are counted.</li>
+                  <li>You're scored on how well you answered, your detail, how compelling your story was, and how convincing you were. 85 or more and you walk.</li>
+                </ul>
+              )}
+              <p className="small">Needs your microphone. Your camera is optional, but she may comment on what she sees, or on what she can't.</p>
               <DeviceCheck onStart={(camera) => void g.start({ camera })} />
+              <p className="small"><button className="linklike" onClick={() => setStep("welcome")}>Back</button></p>
             </div>
           )}
 
