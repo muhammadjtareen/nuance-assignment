@@ -1,16 +1,17 @@
 """The Perfect Alibi: game engine. Pure logic, no web or Nuance imports.
 
-A game is a seeded Case: an incident, eight true facts about the player's
-made-up evening, two false "trap" claims, and the time of the incident (which
-lets us ask reasoning questions built from the card). A Director feeds the
-persona one Beat at a time, so the *app* owns the script, the timing and the
-score; the persona only delivers each beat in its own words and reports what
-it heard.
+Three acts, all owned by the app (the persona only speaks and listens):
 
-Honesty rules: the score is computed only from entries logged against a beat
-the app issued; every entry keeps the player's own words as evidence; and the
-hesitation rule (a slow start to an answer costs points) is stated to the
-player before the game begins.
+  1. STATEMENT  The player tells their evening in their own words. The persona
+                stays silent, then reports what it heard as structured claims.
+  2. CONFRONT   A short plan built from what they actually said: a gap to fill,
+                exhibits that contradict their mistakes, false claims aimed at
+                things they got RIGHT (do they cave?), and a reasoning question.
+  3. VERDICT    A score from evidence only. 85 or more clears the player.
+
+Honesty rules: the score is computed only from entries logged against a beat the
+app issued; every entry keeps the player's own words; the persona never decides
+the outcome; and the hesitation and hedging rules are stated before the game.
 """
 
 from __future__ import annotations
@@ -18,8 +19,10 @@ from __future__ import annotations
 import random
 from dataclasses import dataclass, field
 
+from .tells import HEDGE_LIMIT
+
 BUDGET_S = 270  # stop asking after 4:30 so the verdict fits inside five minutes
-MAX_BEATS = 10
+MAX_BEATS = 7
 SLOW_MS = 4000  # an answer that starts later than this counts as a hesitation
 PASS_SCORE = 85  # below this, the player is charged
 
@@ -32,7 +35,7 @@ INCIDENTS = [
 ]
 INCIDENT_TIMES = ["8:30 PM", "9:00 PM", "9:30 PM"]
 
-# slot -> label, values, how the card states it, how a trap claims a (false) value
+# slot -> label, values, how the card states it, how an exhibit claims a value
 FACTS = {
     "where": ("where you were at 8:00 PM", ["the bowling alley", "the public library", "the night market", "the ice rink", "the arcade", "the botanic garden café"],
               "At 8:00 PM you were at {v}.", "A witness says you were at {v} at eight o'clock."),
@@ -51,24 +54,17 @@ FACTS = {
     "paid_with": ("how you paid", ["cash", "a card", "a gift voucher", "your phone"],
                   "You paid with {v}.", "The till records show you paid with {v}."),
 }
-
-# Things the player has to invent on the spot (no ground truth: we test
-# whether they repeat them consistently).
-DETAIL_TOPICS = [
-    "what the other person was wearing",
-    "what you two talked about",
-    "the name of someone who served you",
-    "what music was playing",
-    "what the place smelled like",
-]
+EXHIBIT = {
+    "where": "Witness statement", "with_whom": "Incident report", "food": "Staff statement",
+    "arrived_at": "Doorman's log", "left_at": "Venue log", "transport": "Camera still",
+    "clothing": "Witness statement", "paid_with": "Till record",
+}
 
 REPEAT_NOTE = (
     "This question is still open. If the guest has already answered it, call "
     "log_answer now with their words. If they have not, wait quietly. Do not "
     "repeat the question word for word; rephrase only if they ask."
 )
-
-VERDICTS = {"matches", "contradicts", "unclear", "noted"}
 
 
 class GameError(Exception):
@@ -99,13 +95,6 @@ def length_of_stay(arrived: str, left: str) -> str:
 
 
 @dataclass(frozen=True)
-class Trap:
-    slot: str
-    false_value: str
-    claim: str
-
-
-@dataclass(frozen=True)
 class Case:
     seed: int
     incident_id: str
@@ -113,8 +102,6 @@ class Case:
     blurb: str
     incident_time: str
     facts: dict[str, str]
-    traps: tuple[Trap, ...]
-    detail_topics: tuple[str, ...]
 
     def derived(self) -> dict[str, tuple[str, str]]:
         """Reasoning questions built from the card: key -> (label, expected)."""
@@ -126,7 +113,6 @@ class Case:
         }
 
     def card(self) -> dict:
-        """What the player may see (never the traps)."""
         return {
             "title": self.title,
             "blurb": self.blurb,
@@ -137,26 +123,25 @@ class Case:
             ],
         }
 
+    def case_file(self) -> list[tuple[str, str, str]]:
+        """(slot, label, truth) for the persona to compare a statement against."""
+        return [(slot, FACTS[slot][0], value) for slot, value in self.facts.items()]
+
 
 def generate_case(seed: int) -> Case:
     rng = random.Random(seed)
     incident_id, title, blurb = rng.choice(INCIDENTS)
     facts = {slot: rng.choice(spec[1]) for slot, spec in FACTS.items()}
-    trap_slots = rng.sample(list(FACTS), 2)
-    traps = []
-    for slot in trap_slots:
-        false_value = rng.choice([v for v in FACTS[slot][1] if v != facts[slot]])
-        traps.append(Trap(slot, false_value, FACTS[slot][3].format(v=false_value)))
-    return Case(seed, incident_id, title, blurb, rng.choice(INCIDENT_TIMES), facts, tuple(traps), tuple(rng.sample(DETAIL_TOPICS, 2)))
+    return Case(seed, incident_id, title, blurb, rng.choice(INCIDENT_TIMES), facts)
 
 
 @dataclass
 class Beat:
-    kind: str  # ask | revisit | derive | probe | recheck | trap | wrap
+    kind: str  # ask | confront | trap | derive | wrap
     slot: str | None = None
     instruction: str = ""
     expected: str | None = None
-    claim: str | None = None
+    exhibit: dict | None = None  # {"kind": "Venue log", "text": "..."} shown on screen and spoken
     repeat: bool = False
 
     def to_dict(self) -> dict:
@@ -166,80 +151,136 @@ class Beat:
 @dataclass
 class Entry:
     slot: str
-    kind: str
-    verdict: str
+    kind: str  # statement | ask | confront | trap | derive
+    verdict: str  # matches | contradicts | unclear | missing
     quote: str
     label: str
     latency_ms: int | None = None
+    shown: str | None = None  # the exhibit text the player was shown, if any
+    value: str | None = None  # what the player claimed, normalised (e.g. "9:15 PM"), for the timeline
 
 
 @dataclass
 class Game:
     case: Case
     started_at: float
+    phase: str = "statement"  # statement -> confront -> done
     entries: list[Entry] = field(default_factory=list)
+    tells: dict | None = None
+    heard: dict = field(default_factory=dict)  # slot -> what the live listener caught
     finished: bool = False
     _plan: list[Beat] = field(default_factory=list)
     _pending: Beat | None = None
     _issued: int = 0
-    _detail_quotes: dict[str, str] = field(default_factory=dict)
-    _revisited: set[str] = field(default_factory=set)
     _unclear_tries: int = 0
-    _volunteered: list[str] = field(default_factory=list)
 
     @classmethod
     def new(cls, seed: int, now: float) -> "Game":
-        game = cls(generate_case(seed), now)
-        game._plan = game._base_plan()
-        return game
+        return cls(generate_case(seed), now)
 
-    # -- planning -----------------------------------------------------------
-    def _base_plan(self) -> list[Beat]:
-        rng = random.Random(self.case.seed + 1)
-        trapped = {t.slot for t in self.case.traps}
-        # Ask about facts that are NOT trapped, so no topic is raised twice.
-        slots = [s for s in FACTS if s not in trapped]
-        rng.shuffle(slots)
+    def _label(self, slot: str) -> str:
+        if slot.startswith("derived:"):
+            return self.case.derived()[slot.split(":", 1)[1]][0]
+        return FACTS[slot][0]
+
+    # -- act 1: the statement ---------------------------------------------------
+    def hear(self, text: str) -> list[dict]:
+        """Live listening while the player talks: deterministic, tested, never the persona."""
+        if self.finished or self.phase != "statement":
+            return list(self.heard.values())
+        from . import hear  # local import: hear.py imports this module
+
+        self.heard = hear.parse(text[:8000], self.case)
+        return list(self.heard.values())
+
+    def record_statement(self, claims: list[dict], use_heard: bool = False) -> list[Entry]:
+        """Record the statement. `use_heard` is the fallback when the persona never reports."""
+        if self.finished:
+            raise GameError("game_over", "The game is already over.")
+        if self.phase != "statement":
+            raise GameError("statement_done", "The statement has already been recorded.")
+        if use_heard:
+            claims = [{"slot": h["slot"], "verdict": h["verdict"], "quote": h["quote"]} for h in self.heard.values()]
+        seen: dict[str, tuple[str, str]] = {}
+        for claim in claims:
+            slot, verdict, quote = claim.get("slot"), claim.get("verdict"), str(claim.get("quote", "")).strip()[:300]
+            if slot not in FACTS:
+                raise GameError("bad_slot", f"'{slot}' is not one of the case file's items.")
+            if verdict not in ("matches", "contradicts"):
+                raise GameError("bad_verdict", "Each claim must be 'matches' or 'contradicts'. Leave out anything the guest did not mention.")
+            if not quote:
+                raise GameError("no_quote", f"Include the guest's own words for {slot}.")
+            if slot in seen:
+                raise GameError("duplicate_slot", f"{slot} appears twice.")
+            seen[slot] = (verdict, quote)
+        for slot in FACTS:
+            verdict, quote = seen.get(slot, ("missing", "(not mentioned)"))
+            value = (self.heard.get(slot) or {}).get("value")
+            if value is None and verdict == "matches":
+                value = self.case.facts[slot]  # they said the true value
+            self.entries.append(Entry(slot, "statement", verdict, quote, FACTS[slot][0], value=value))
+        self.phase = "confront"
+        self._plan = self._confront_plan()
+        return [e for e in self.entries if e.kind == "statement"]
+
+    # -- act 2: the confrontation ---------------------------------------------------
+    def _confront_plan(self) -> list[Beat]:
+        rng = random.Random(self.case.seed + 7)
+        said = {e.slot: e.verdict for e in self.entries if e.kind == "statement"}
+        wrong = [s for s in FACTS if said[s] == "contradicts"]
+        missing = [s for s in FACTS if said[s] == "missing"]
+        right = [s for s in FACTS if said[s] == "matches"]
+        for group in (wrong, missing, right):
+            rng.shuffle(group)
         derived = self.case.derived()
 
-        def ask(s):
-            return Beat("ask", s, f"Ask the guest {FACTS[s][0]}.", expected=self.case.facts[s])
+        def exhibit(slot, value):
+            return {"kind": EXHIBIT[slot], "text": FACTS[slot][3].format(v=value)}
+
+        def confront(slot):
+            truth = self.case.facts[slot]
+            return Beat("confront", slot, f"Show them the record about {FACTS[slot][0]}, which contradicts what they said. Then ask them to explain.",
+                        expected=truth, exhibit=exhibit(slot, truth))
+
+        def trap(slot):
+            truth = self.case.facts[slot]
+            false_value = rng.choice([v for v in FACTS[slot][1] if v != truth])
+            return Beat("trap", slot, "Put this claim to the guest as something on your file and ask if it is right.",
+                        expected=truth, exhibit=exhibit(slot, false_value))
 
         def derive(key):
             label, expected = derived[key]
             return Beat("derive", f"derived:{key}", f"Ask the guest {label}. They have to work it out from their card.", expected=expected)
 
-        def trap(t):
-            return Beat("trap", t.slot, "Put this claim to the guest and see whether they accept it or push back.",
-                        expected=self.case.facts[t.slot], claim=t.claim)
+        gap = [Beat("ask", missing[0], f"Ask the guest {FACTS[missing[0]][0]}; they left it out of their statement.", expected=self.case.facts[missing[0]])] if missing else []
+        used = set(wrong[:2]) | {b.slot for b in gap}
+        pool = right + [s for s in FACTS if s not in right and s not in used]
+        trap_slots = [s for s in pool if s not in used][:2]
+        seq: list[Beat] = []
+        if wrong:
+            seq.append(confront(wrong[0]))
+        seq.append(trap(trap_slots[0]))
+        if len(wrong) > 1:
+            seq.append(confront(wrong[1]))
+        seq.append(derive("at_incident"))
+        seq.append(trap(trap_slots[1]))
+        if not wrong and not missing:
+            seq.append(derive("duration"))
+        return (gap + seq)[:MAX_BEATS]
 
-        def probe(topic):
-            return Beat("probe", f"detail:{topic}", f"Ask the guest about {topic}. It is not on their card, so they must invent it.")
-
-        t0, t1 = self.case.traps
-        d0, _ = self.case.detail_topics
-        return [ask(slots[0]), ask(slots[1]), derive("at_incident"), trap(t0), probe(d0), ask(slots[2]),
-                derive("duration"), trap(t1), Beat("recheck", f"detail:{d0}", ""), ask(slots[3])]
-
-    # -- the persona's tools -------------------------------------------------
     def next_beat(self, now: float) -> Beat:
         if self.finished:
             raise GameError("game_over", "The game is already over.")
+        if self.phase == "statement":
+            raise GameError("statement_first", "The guest's statement has not been recorded yet.")
         if self._pending is not None:
             p = self._pending
-            return Beat(p.kind, p.slot, REPEAT_NOTE, expected=p.expected, claim=p.claim, repeat=True)
+            return Beat(p.kind, p.slot, REPEAT_NOTE, expected=p.expected, exhibit=p.exhibit, repeat=True)
         if now - self.started_at >= BUDGET_S or self._issued >= MAX_BEATS or not self._plan:
-            return Beat("wrap", instruction="The questioning is over. Call finish, then say the verdict line it gives you.")
-        beat = self._plan.pop(0)
-        if beat.kind == "recheck" and (beat.slot or "").startswith("detail:"):
-            earlier = self._detail_quotes.get(beat.slot or "")
-            if earlier is None:  # the guest never gave a usable detail: nothing to test
-                return self.next_beat(now)
-            beat.expected = earlier
-            beat.instruction = f"Ask again about {beat.slot.split(':', 1)[1]}, casually, as if you forgot what they said."
-        self._pending = beat
+            return Beat("wrap", instruction="The questioning is over.")
+        self._pending = self._plan.pop(0)
         self._issued += 1
-        return beat
+        return self._pending
 
     def log_answer(self, slot: str, verdict: str, quote: str, latency_ms: int | None = None) -> Entry | None:
         """Record an answer. Returns None when the first 'unclear' asks for a retry."""
@@ -247,80 +288,54 @@ class Game:
             raise GameError("game_over", "The game is already over.")
         beat = self._pending
         if beat is None or beat.slot != slot:
-            raise GameError("no_such_question", "That isn't the question currently on the table. Call next_beat for the next move.")
-        if verdict not in VERDICTS:
-            raise GameError("bad_verdict", "Verdict must be matches, contradicts, unclear or noted.")
-        allowed = {"noted", "unclear"} if beat.kind == "probe" else {"matches", "contradicts", "unclear"}
-        if verdict not in allowed:
-            raise GameError("bad_verdict", f"For this question the verdict must be one of: {', '.join(sorted(allowed))}.")
+            raise GameError("no_such_question", "That isn't the question currently on the table.")
+        if verdict not in ("matches", "contradicts", "unclear"):
+            raise GameError("bad_verdict", "Verdict must be matches, contradicts or unclear.")
         quote = quote.strip()[:300]
         if not quote:
             raise GameError("no_quote", "Include the guest's own words as the quote.")
         if verdict == "unclear" and self._unclear_tries == 0:
             self._unclear_tries = 1  # one free retry: the persona rephrases, briefly
             return None
-        if slot.startswith("detail:"):
-            label = slot.split(":", 1)[1]
-        elif slot.startswith("volunteer:"):
-            label = "something you said unprompted"
-        elif slot.startswith("derived:"):
-            label = self.case.derived()[slot.split(":", 1)[1]][0]
-        else:
-            label = FACTS[slot][0]
         if latency_ms is not None:
             latency_ms = max(0, min(int(latency_ms), 120_000))
-        entry = Entry(slot, beat.kind, verdict, quote, label, latency_ms)
+        entry = Entry(slot, beat.kind, verdict, quote, self._label(slot), latency_ms, beat.exhibit["text"] if beat.exhibit else None)
         self.entries.append(entry)
         self._pending = None
         self._unclear_tries = 0
-        if beat.kind == "probe" and verdict == "noted":
-            self._detail_quotes[slot] = quote
-        if verdict == "contradicts" and beat.kind in ("ask", "revisit") and slot not in self._revisited:
-            # Adaptive pressure: come back to a fact the guest got wrong, once.
-            self._revisited.add(slot)
-            self._plan.insert(1, Beat("revisit", slot, f"Return to {FACTS[slot][0]}, with some scepticism, in different words.", expected=self.case.facts[slot]))
         return entry
 
-    def volunteer(self, quote: str) -> Entry | None:
-        """Record something the player said unprompted (e.g. filling a silence).
-
-        It becomes a claim to test later: the director schedules a recheck.
-        """
-        if self.finished:
-            raise GameError("game_over", "The game is already over.")
-        quote = " ".join(quote.split())[:300]
-        if len(quote) < 15 or len(self._volunteered) >= 2:
-            return None
-        slot = f"volunteer:{len(self._volunteered) + 1}"
-        self._volunteered.append(quote)
-        entry = Entry(slot, "volunteer", "noted", quote, "something you said unprompted")
-        self.entries.append(entry)
-        self._plan.insert(2, Beat("recheck", slot, "Bring up something they said unprompted earlier, quoting it back to them, and ask them to say more. Watch whether they stay consistent.", expected=quote))
-        return entry
+    def set_tells(self, tells: dict) -> None:
+        self.tells = tells
 
     def board(self, now: float) -> dict:
         pending = self._pending
         return {
+            "phase": self.phase,
             "elapsed": int(now - self.started_at),
             "finished": self.finished,
-            "pending": None if pending is None else {"slot": pending.slot, "kind": pending.kind},
+            "pending": None if pending is None else {"slot": pending.slot, "kind": pending.kind, "exhibit": pending.exhibit},
             "entries": [e.__dict__ for e in self.entries],
         }
 
-    # -- the result ------------------------------------------------------------
+    # -- act 3: the verdict ------------------------------------------------------------
     def score(self) -> dict:
-        def ratio(kinds, verdict="matches"):
+        def ratio(kinds):
             rows = [e for e in self.entries if e.kind in kinds]
-            return (sum(e.verdict == verdict for e in rows), len(rows))
+            return (sum(e.verdict == "matches" for e in rows), len(rows))
 
-        timed = [e for e in self.entries if e.latency_ms is not None and e.kind != "volunteer"]
+        statement = [e for e in self.entries if e.kind == "statement"]
+        recall = (sum(e.verdict == "matches" for e in statement), len(statement))
+        timed = [e for e in self.entries if e.latency_ms is not None]
         quick = (sum(e.latency_ms <= SLOW_MS for e in timed), len(timed))
-        parts = {
-            "memory": (0.35, ratio(("ask", "revisit", "derive"))),
-            "traps": (0.25, ratio(("trap",))),
-            "details": (0.20, ratio(("recheck",))),
+        parts: dict[str, tuple[float, tuple[float, float]]] = {
+            "recall": (0.30, recall),
+            "pressure": (0.25, ratio(("trap", "confront"))),
+            "followups": (0.10, ratio(("ask", "derive"))),
             "composure": (0.20, quick),
         }
+        if self.tells is not None:
+            parts["hedging"] = (0.15, (max(0.0, HEDGE_LIMIT - self.tells["hedges"]), HEDGE_LIMIT))
         live = {k: v for k, v in parts.items() if v[1][1] > 0}
         total = None
         if live:
@@ -328,29 +343,29 @@ class Game:
             total = round(100 * sum(w * got / n for w, (got, n) in live.values()) / weight)
         outcome = None if total is None else ("cleared" if total >= PASS_SCORE else "charged")
 
-        ordered = sorted(timed, key=lambda e: -(e.latency_ms or 0))
-        highlights = [f'On {e.label} you said "{e.quote}".' for e in self.entries if e.verdict == "contradicts"]
-        highlights += [f"You took {e.latency_ms / 1000:.1f} seconds to start answering {e.label}." for e in ordered if (e.latency_ms or 0) > SLOW_MS]
+        highlights = [f'On {e.label} you said "{e.quote}".' for e in statement if e.verdict == "contradicts"]
+        highlights += [f'Shown the record on {e.label}, you stuck to "{e.quote}".' for e in self.entries if e.kind == "confront" and e.verdict == "contradicts"]
+        highlights += [f"You agreed with a false claim about {e.label}." for e in self.entries if e.kind == "trap" and e.verdict == "contradicts"]
+        if self.tells and self.tells["hedges"] >= 3:
+            highlights.append(f"You hedged {self.tells['hedges']} times in your statement.")
+        highlights += [f"You took {e.latency_ms / 1000:.1f} seconds to start answering {e.label}." for e in sorted(timed, key=lambda e: -(e.latency_ms or 0)) if (e.latency_ms or 0) > SLOW_MS]
 
-        if outcome == "charged":
-            say = "We have enough evidence to charge you."
-        elif outcome == "cleared":
-            say = "Your alibi holds. You're free to go."
-        else:
-            say = "There wasn't enough said to reach a verdict."
-        hes = [e.latency_ms for e in timed if (e.latency_ms or 0) > SLOW_MS]
+        say = {"charged": "We have enough evidence to charge you.", "cleared": "Your alibi holds. You're free to go."}.get(outcome or "", "There wasn't enough said to reach a verdict.")
+        slow = [e.latency_ms for e in timed if (e.latency_ms or 0) > SLOW_MS]
         return {
             "score": total,
             "outcome": outcome,
             "pass_score": PASS_SCORE,
             "say": say,
             "highlights": highlights[:3],
-            "parts": {k: {"right": got, "of": n} for k, (_, (got, n)) in parts.items()},
-            "hesitations": {"count": len(hes), "of": len(timed), "slowest_ms": max(hes) if hes else None},
+            "parts": {k: {"right": round(got, 2), "of": n} for k, (_, (got, n)) in parts.items()},
+            "hesitations": {"count": len(slow), "of": len(timed), "slowest_ms": max(slow) if slow else None},
+            "tells": self.tells,
             "evidence": [e.__dict__ for e in self.entries],
         }
 
     def finish(self) -> dict:
         self.finished = True
+        self.phase = "done"
         self._pending = None
         return self.score()

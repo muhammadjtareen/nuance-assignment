@@ -13,11 +13,13 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
+from . import persona, tells
 from .game import SLOW_MS, Game, GameError
-from .persona import DELEGATION, DELIVERY, OPENING, SYSTEM_PROMPT
+from .persona import DELEGATION, SYSTEM_PROMPT
 from .sessions import GameStore
+from .tells import HEDGES
 
 ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT / ".env", override=True)  # .env wins over stale shell exports
@@ -113,6 +115,21 @@ async def nuance_token(request: Request):
 
 
 # --- the game -----------------------------------------------------------------
+class Claim(BaseModel):
+    slot: str
+    verdict: str
+    quote: str
+
+
+class Statement(BaseModel):
+    claims: list[Claim] = Field(default_factory=list, max_length=16)
+    use_heard: bool = False  # fallback: score what the live listener caught
+
+
+class Hear(BaseModel):
+    text: str = Field(default="", max_length=8000)
+
+
 class Answer(BaseModel):
     slot: str
     verdict: str
@@ -120,8 +137,15 @@ class Answer(BaseModel):
     latency_ms: int | None = None
 
 
-class Quote(BaseModel):
-    quote: str
+class BeatRequest(BaseModel):
+    notes: list[str] = Field(default_factory=list, max_length=3)
+
+
+class TellsIn(BaseModel):
+    transcript: str = Field(default="", max_length=8000)
+    speech_ms: int = 0
+    pauses_ms: list[int] = Field(default_factory=list, max_length=200)
+    talkovers: int = 0
 
 
 def _game(game_id: str) -> Game:
@@ -140,18 +164,49 @@ async def game_error(_: Request, exc: GameError):
 @app.post("/api/game/new")
 async def game_new():
     game_id, game = store.create()
-    return {"game_id": game_id, "card": game.case.card(), "opening": OPENING}
+    card = game.case.card()
+    log.info("game %s new incident=%s", game_id[:6], game.case.incident_id)
+    return {
+        "game_id": game_id,
+        "card": card,
+        "prompts": {"opening": persona.opening_prompt(card), "record": persona.record_prompt(game.case.case_file())},
+        "hedge_terms": HEDGES,
+    }
+
+
+@app.post("/api/game/{game_id}/statement")
+async def game_statement(game_id: str, body: Statement):
+    game = _game(game_id)
+    game.record_statement([c.model_dump() for c in body.claims], use_heard=body.use_heard)
+    summary = {e.slot: e.verdict for e in game.entries if e.kind == "statement"}
+    log.info("game %s statement %s", game_id[:6], summary)
+    return {"ok": True, "board": game.board(time.time())}
+
+
+@app.post("/api/game/{game_id}/hear")
+async def game_hear(game_id: str, body: Hear):
+    game = _game(game_id)
+    return {"heard": game.hear(body.text)}
+
+
+@app.post("/api/game/{game_id}/tells")
+async def game_tells(game_id: str, body: TellsIn):
+    game = _game(game_id)
+    measured = tells.analyse(body.transcript, body.speech_ms, body.pauses_ms, body.talkovers)
+    game.set_tells(measured)
+    log.info("game %s tells hedges=%s pauses=%s restarts=%s", game_id[:6], measured["hedges"], measured["long_pauses"], measured["restarts"])
+    flagged = bool(measured["hedges"] or measured["long_pauses"] or measured["restarts"])
+    return {"tells": measured, "note": tells.describe(measured) if flagged else None}
 
 
 @app.post("/api/game/{game_id}/beat")
-async def game_beat(game_id: str):
+async def game_beat(game_id: str, body: BeatRequest | None = None):
     game = _game(game_id)
     beat = game.next_beat(time.time()).to_dict()
-    beat["delivery"] = DELIVERY[beat["kind"]]
-    if game._issued == 1 and not beat.get("repeat"):
-        beat["case"] = f"{game.case.title}: {game.case.blurb} It happened at {game.case.incident_time}."
+    notes = [n[:300] for n in (body.notes if body else [])]
+    prompt = persona.beat_prompt(beat, notes) if beat["kind"] != "wrap" else None
     log.info("game %s beat %s slot=%s repeat=%s", game_id[:6], beat["kind"], beat.get("slot"), beat.get("repeat", False))
-    return {"beat": beat, "board": game.board(time.time())}
+    return {"beat": beat, "prompt": prompt, "board": game.board(time.time())}
 
 
 @app.post("/api/game/{game_id}/answer")
@@ -161,20 +216,10 @@ async def game_answer(game_id: str, body: Answer):
     log.info("game %s answer slot=%s verdict=%s latency=%s", game_id[:6], body.slot, body.verdict, body.latency_ms)
     result = {"ok": True, "board": game.board(time.time())}
     if entry is None:
-        result["retry"] = "Unclear. Rephrase the question once, briefly, then log again."
+        result["retry_prompt"] = persona.retry_prompt(body.slot)
     elif entry.latency_ms is not None and entry.latency_ms > SLOW_MS:
-        result["hesitation"] = (
-            f"The guest took {entry.latency_ms / 1000:.1f} seconds to start answering. "
-            "That counts against them. Remark on it in one dry, short sentence before your next move."
-        )
+        result["hesitation_note"] = f"that the guest took {entry.latency_ms / 1000:.1f} seconds to start answering your last question, which a detective notices."
     return result
-
-
-@app.post("/api/game/{game_id}/volunteer")
-async def game_volunteer(game_id: str, body: Quote):
-    game = _game(game_id)
-    game.volunteer(body.quote)
-    return {"board": game.board(time.time())}
 
 
 @app.post("/api/game/{game_id}/finish")
@@ -182,7 +227,7 @@ async def game_finish(game_id: str):
     game = _game(game_id)
     result = game.finish()
     log.info("game %s finished score=%s outcome=%s", game_id[:6], result["score"], result["outcome"])
-    return {"result": result, "board": game.board(time.time())}
+    return {"result": result, "prompt": persona.wrap_prompt(result), "board": game.board(time.time())}
 
 
 # --- Serve the built React app (present in production / after `npm run build`)

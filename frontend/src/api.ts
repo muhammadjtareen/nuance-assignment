@@ -11,19 +11,34 @@ import {
 
 export type Fact = { id: string; label: string; text: string };
 export type Card = { title: string; blurb: string; incident_time: string; facts: Fact[] };
+export type Exhibit = { kind: string; text: string };
 export type Entry = {
   slot: string;
-  kind: string;
-  verdict: "matches" | "contradicts" | "unclear" | "noted";
+  kind: "statement" | "ask" | "confront" | "trap" | "derive";
+  verdict: "matches" | "contradicts" | "unclear" | "missing";
   quote: string;
   label: string;
   latency_ms: number | null;
+  shown: string | null;
+  value: string | null; // what the player claimed (e.g. "9:15 PM"), for the timeline
 };
+export type Pin = { slot: string; label: string; value: string; verdict: "matches" | "contradicts"; quote: string };
 export type Board = {
+  phase: "statement" | "confront" | "done";
   elapsed: number;
   finished: boolean;
-  pending: { slot: string; kind: string } | null;
+  pending: { slot: string; kind: string; exhibit: Exhibit | null } | null;
   entries: Entry[];
+};
+export type Tells = {
+  words: number;
+  hedges: number;
+  hedge_terms: Record<string, number>;
+  restarts: number;
+  wpm: number | null;
+  long_pauses: number;
+  longest_pause_ms: number | null;
+  talkovers: number;
 };
 export type Result = {
   score: number | null;
@@ -33,8 +48,10 @@ export type Result = {
   highlights: string[];
   parts: Record<string, { right: number; of: number }>;
   hesitations: { count: number; of: number; slowest_ms: number | null };
+  tells: Tells | null;
   evidence: Entry[];
 };
+export type Claim = { slot: string; verdict: string; quote: string };
 
 /** A failure from our own server, keeping what Nuance told us. */
 export class ServerError extends Error {
@@ -76,11 +93,18 @@ async function call<T>(path: string, body?: unknown): Promise<T> {
 }
 
 export const api = {
-  newGame: () => call<{ game_id: string; card: Card; opening: string }>("/api/game/new"),
-  beat: (id: string) => call<{ beat: Record<string, unknown>; board: Board }>(`/api/game/${id}/beat`),
+  newGame: () =>
+    call<{ game_id: string; card: Card; prompts: { opening: string; record: string }; hedge_terms: string[] }>("/api/game/new"),
+  statement: (id: string, claims: Claim[], useHeard = false) =>
+    call<{ ok: boolean; board: Board }>(`/api/game/${id}/statement`, { claims, use_heard: useHeard }),
+  hear: (id: string, text: string) => call<{ heard: Pin[] }>(`/api/game/${id}/hear`, { text }),
+  tells: (id: string, body: { transcript: string; speech_ms: number; pauses_ms: number[]; talkovers: number }) =>
+    call<{ tells: Tells; note: string | null }>(`/api/game/${id}/tells`, body),
+  beat: (id: string, notes: string[]) =>
+    call<{ beat: { kind: string; slot?: string; exhibit?: Exhibit }; prompt: string | null; board: Board }>(`/api/game/${id}/beat`, { notes }),
   answer: (id: string, body: { slot: string; verdict: string; quote: string; latency_ms?: number }) =>
-    call<{ ok: boolean; retry?: string; hesitation?: string; board: Board }>(`/api/game/${id}/answer`, body),
-  finish: (id: string) => call<{ result: Result; board: Board }>(`/api/game/${id}/finish`),
+    call<{ ok: boolean; board: Board; retry_prompt?: string; hesitation_note?: string }>(`/api/game/${id}/answer`, body),
+  finish: (id: string) => call<{ result: Result; prompt: string; board: Board }>(`/api/game/${id}/finish`),
   token: async (): Promise<string> => {
     const data = await call<{ token: string }>("/api/nuance-token");
     return data.token;
