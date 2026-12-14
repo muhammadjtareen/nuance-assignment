@@ -32,7 +32,7 @@ export function createFaceTracker(opts: Options) {
     let faceapi: typeof import("@vladmandic/face-api");
     try {
       faceapi = await import("@vladmandic/face-api");
-      await faceapi.tf.ready();
+      await (faceapi.tf as unknown as { ready: () => Promise<void> }).ready();
       await Promise.all([
         faceapi.nets.tinyFaceDetector.loadFromUri("/models"),
         faceapi.nets.faceLandmark68TinyNet.loadFromUri("/models"),
