@@ -326,11 +326,14 @@ export function App() {
     return () => cancelAnimationFrame(raf);
   }, [g.fx, g.phase]);
 
-  // The rapid-fire bar: it starts only once she has been quiet for a moment after asking, never while she talks,
-  // and it goes away as soon as you start to answer.
+  // The rapid-fire panel stays on screen for the whole round (so it never flashes in and out). Inside it, the countdown
+  // starts a moment after she finishes asking and stops as soon as you start to answer.
   const [rapid, setRapid] = useState<{ slot: string; key: number } | null>(null);
   const pendingSlot = g.board?.pending?.rapid ? g.board.pending.slot : null;
   const askedRapid = useRef<string | null>(null);
+  const rapidSeen = useRef<string[]>([]);
+  if (pendingSlot && !rapidSeen.current.includes(pendingSlot)) rapidSeen.current = [...rapidSeen.current, pendingSlot];
+  if (g.phase !== "interview" && rapidSeen.current.length) rapidSeen.current = [];
   useEffect(() => {
     if (!pendingSlot) {
       setRapid(null);
@@ -491,8 +494,12 @@ export function App() {
           {g.phase === "interview" && g.card && (
             <div className="board">
               <Gauge value={suspicion(entries, 0)} />
-              {rapid && pendingSlot === rapid.slot && g.speaking === null && (
-                <div className="rapid" key={rapid.key} role="timer" aria-label="Rapid fire: answer quickly"><b>Rapid fire</b><div><i /></div></div>
+              {pendingSlot && (
+                <div className="rapid" role="timer" aria-label="Rapid fire: answer in a word or two">
+                  <div className="rapid__top"><b>One-word answers</b><span>{Math.min(3, rapidSeen.current.length)} of 3</span></div>
+                  <div className="rapid__bar">{rapid && rapid.slot === pendingSlot ? <i key={rapid.key} /> : <i className="rapid__idle" />}</div>
+                  <small>{g.speaking === "avatar" ? "Listen…" : g.speaking === "user" ? "Go on…" : rapid && rapid.slot === pendingSlot ? "Answer now" : "Get ready"}</small>
+                </div>
               )}
               <Fallback fallback={<Sketch card={g.card} pins={g.heard} statement={asked} />}>
                 <Suspense fallback={<Sketch card={g.card} pins={g.heard} statement={asked} />}>
