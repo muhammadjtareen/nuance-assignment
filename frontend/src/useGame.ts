@@ -471,6 +471,9 @@ export function useGame() {
         : r.facePresent === false
           ? "First, in one sharp sentence, tell the guest that you cannot see their face and that they need to get into the frame. Then "
           : "";
+      if (r.cameraOn && r.face) {
+        void r.conv.append("thinking", "From now on the page sends you measured face readings as notes (smiles, raised eyebrows, a tight face, a turned head, a face leaving the frame). Combine them with what you see yourself. Use them like a detective who suspects a lie, and only when the guest's answer was wrong, unclear or hedged; never bring them up when the guest is plainly telling the truth. If your eyes and the measurement disagree about framing, trust the measurement.").catch(() => undefined);
+      }
       if (r.cameraOn && r.facePresent === true) {
         void r.conv.append("thinking", "The page's own face check says the guest's face IS in frame. Do not say you cannot see their face or only part of it. If you ever think otherwise, trust this check.").catch(() => undefined);
       }
@@ -503,7 +506,12 @@ export function useGame() {
           onLive: (l) => {
             if (!isCurrent(r)) return;
             setFaceLive(l);
+            const before = r.facePresent;
             r.facePresent = l.ready ? l.present : null;
+            if (r.introDone && r.stage === "interview" && before !== null && r.facePresent !== null && before !== r.facePresent) {
+              // A measured fact for her to combine with what she sees herself (background: it does not make her speak).
+              void r.conv.append("thinking", r.facePresent ? "Measured by the page: the guest's face is back in frame." : "Measured by the page: the guest's face just left the frame.").catch(() => undefined);
+            }
             const t = performance.now();
             if (!l.ready && !r.reacted.faceModel) {
               r.reacted.faceModel = t;
@@ -589,6 +597,13 @@ export function useGame() {
         setExhibit(res.beat.exhibit ?? null);
         r.pendingKind = res.beat.kind;
         r.pendingSlot = res.beat.slot ?? null;
+        // What our face reader measured while they answered, for her to combine with her own view of them.
+        if (r.face && r.introDone) {
+          const kinds = [...new Set(r.faceBySlot[r.pendingSlot ?? ""] ?? [])];
+          const words: Record<string, string> = { smile: "smiled", brows: "raised their eyebrows", tense: "tightened their face", away: "turned their head away" };
+          const reading = kinds.length ? kinds.map((k) => words[k] ?? k).join(", ") : "nothing unusual";
+          void r.conv.append("thinking", `Face reading, measured by the page, during the guest's last answer: ${reading}.`).catch(() => undefined);
+        }
         // Nuance's advice for what the page learns mid-call: pass it along as a thinking line, so the voice persona
         // (not only the backend) always knows what the guest said and what she has already said.
         // (An append holds at most 2,000 characters, so the server sends a compact version built to fit, newest first.)
