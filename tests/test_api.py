@@ -284,3 +284,11 @@ def test_a_refused_token_reaches_the_page_with_the_upstream_code(monkeypatch):
         monkeypatch.setattr(httpx, "AsyncClient", lambda **k: Client())
         r = client.post("/api/nuance-token")
         assert r.status_code == status and r.json()["code"] == body["code"] and "NUANCE_API_KEY" not in r.text
+
+
+def test_the_intro_and_the_first_question_are_separate_moves_with_a_full_fallback():
+    _, body = new_game()
+    p = body["prompts"]
+    assert "Detective Mira" in p["intro"] and "prime suspect" in p["intro"] and "Do NOT ask a question" in p["intro"]
+    assert body["first"]["say"] in p["question"] and "log_answer" in p["question"]
+    assert "Detective Mira" in p["opening"] and body["first"]["say"] in p["opening"]  # the one-go fallback

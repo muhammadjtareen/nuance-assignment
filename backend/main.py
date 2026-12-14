@@ -208,7 +208,12 @@ async def game_new():
     return {
         "game_id": game_id,
         "card": card,
-        "prompts": {"opening": persona.opening_prompt(card, first.to_dict(), game.mood, game.case.seed), "prod": persona.prod_prompt()},
+        "prompts": {
+            "opening": persona.opening_prompt(card, first.to_dict(), game.mood, game.case.seed),  # intro and first question in one go (the fallback)
+            "intro": persona.intro_prompt(card, game.mood, game.case.seed),
+            "question": persona.question_prompt(first.to_dict()),
+            "prod": persona.prod_prompt(),
+        },
         "first": first.to_dict(),
         "mood": game.mood,
         "hedge_terms": HEDGES,
@@ -287,7 +292,7 @@ async def game_answer(game_id: str, body: Answer):
     beat = game.next_beat(now).to_dict()  # after an unclear answer this is the same question, pressed once more
     entries = [e.__dict__ for e in game.entries]
     # She may remark on the guest's face at the dramatic moments, and now and then otherwise (never two in a row).
-    observe = beat["kind"] in ("confront", "trap", "revision") or random.Random(f"{game.case.seed}:look:{len(entries)}").random() < 0.3
+    observe = beat["kind"] in ("confront", "trap", "revision") or random.Random(f"{game.case.seed}:look:{len(entries)}").random() < 0.5
     if len(entries) == 1:
         observe = True  # an early look, so a hidden or badly framed face is noticed straight away
     if beat.get("rapid"):

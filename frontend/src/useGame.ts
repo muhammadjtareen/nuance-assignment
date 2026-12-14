@@ -37,7 +37,7 @@ type TraceEvent = { t: number; k: string; d: Record<string, unknown> };
 type Run = {
   conv: Conversation;
   gameId: string;
-  prompts: { opening: string; prod: string };
+  prompts: { opening: string; intro: string; question: string; prod: string };
   mood: string;
   cameraOn: boolean;
   stage: Stage;
@@ -437,26 +437,30 @@ export function useGame() {
   }, []);
 
   /** Everything is ready: she opens the case and asks her first question in the same breath. */
-  /** She has said who she is: let the guest speak, and only now give her the instructions about what she sees. */
+  /**
+   * She has said who she is. Now, and only now, comes her first question, led by a remark about the camera when
+   * there is something to remark on (off, or her face not in frame). Her standing rules about what she sees follow.
+   */
   const afterIntro = useCallback(
-    (r: Run) => {
+    (r: Run, forced = false) => {
       if (r.introDone || !isCurrent(r)) return;
       r.introDone = true;
       clearTimer(r, "introGuard");
       setIntroDone(true);
-      trace(r, "intro-done", { tries: r.introTries });
-      void r.conv.sendInterfaceEvent({ type: "session.input_audio.unmute" }).catch(() => undefined);
+      trace(r, "intro-done", { tries: r.introTries, forced });
       void r.conv.append("thinking", "intro_done = true. You have introduced yourself and the case; do not introduce yourself again. Now interrogate.").catch(() => undefined);
       if (r.cameraOn) {
-        void r.conv.append("thinking", "Standing rule for this interview: whenever you cannot clearly see the whole of the guest's face on camera (only their forehead, half the face, covered by a hand or hair, out of frame, or too dark), say so in one short sharp sentence as a detective would, for example: I can only see your forehead, show me your face. Say it again only if the framing changes. In this game you also read nervous tells like a detective: if you clearly see the guest sweating, flushed, wiping their brow, swallowing hard or looking flustered, say so in one short sentence starting with I notice, as a challenge and never as proof, for example: I notice you are sweating. Nervous? Never comment on their looks, age, weight or health, never name a medical or emotional cause, and never give advice. The framing remark is about the camera, never about how they look.").catch(() => undefined);
+        void r.conv.append("thinking", "Standing rule for this interview: whenever you cannot clearly see the whole of the guest's face on camera (only their forehead, half the face, covered by a hand or hair, out of frame, or too dark), say so in one short sharp sentence as a detective would, for example: I can only see your forehead, show me your face. Say it again only if the framing changes. Throughout the interview you also read nervous tells like a detective: whenever you clearly see the guest sweating, flushed, wiping their brow, swallowing hard, fidgeting or looking flustered, say so in one short sentence starting with I notice, as a challenge and never as proof, for example: I notice you are sweating. Nervous? Never comment on their looks, age, weight or health, never name a medical or emotional cause, and never give advice. The framing remark is about the camera, never about how they look.").catch(() => undefined);
       }
-      if (!r.cameraOn) {
-        void r.conv.append("thinking", "The guest's camera is off, so you cannot see them. Never describe how they look.").catch(() => undefined);
-        // No camera is a red flag to a detective: she says so, once, early.
-        void r.conv.append("commentary", "The guest has no camera on. As a detective, treat that as a massive red flag: say once, sharply and in your own words, that an innocent person would show their face, and that you are noting it down.").catch(() => undefined);
-      }
+      const lead = r.cameraOn
+        ? "First, look at the guest. If you cannot clearly see their whole face (only a forehead, half a face, covered, out of frame, or too dark), say so in one sharp sentence, for example: I can only see your forehead. Show me your face. If you can see them fine, say nothing about it. Then "
+        : "First, in one or two sharp sentences, say that the guest has their camera off and that you take that as a massive red flag, that an innocent person would show their face. Then ";
+      if (!r.cameraOn) void r.conv.append("thinking", "The guest's camera is off, so you cannot see them. Never describe how they look.").catch(() => undefined);
+      const q = r.prompts.question;
+      if (forced) send(r, r.prompts.opening); // the intro never landed cleanly: say it all again, intro and question together
+      else send(r, lead + q.charAt(0).toLowerCase() + q.slice(1));
     },
-    [trace],
+    [send, trace],
   );
 
   const maybeOpen = useCallback(
@@ -468,16 +472,15 @@ export function useGame() {
       setStartedAt(Date.now());
       // Her own short reactions come from her, so tell her the manner for this game.
       void r.conv.append("thinking", `Your manner in this interview is ${r.mood}. Never cheerful. Act like a real cop in an interrogation: you are deciding whether this person is guilty, you suspect them, you are not impressed, and you do not let anything slide. Your own reactions are eight words at most and never a question, such as: Is that so. Careful now. Sure you did. I've heard better. Go on, I'm listening.`).catch(() => undefined);
-      // The introduction comes first, and nothing else: the guest's microphone is held so they cannot talk over it
-      // (Nuance: a muted guest cannot cut the persona off), and the flag flips only when the API says the reply
-      // finished (`session.output_audio.done`, reason completed) and she actually named herself.
+      // The introduction comes first, on its own. The guest is free to talk (nobody likes being muted): if they
+      // talk over her she says it again, and answers given before the intro is done are not scored. The flag flips
+      // only when the API says the reply finished (`session.output_audio.done`, completed) and she named herself.
       r.introDone = false;
-      void r.conv.sendInterfaceEvent({ type: "session.input_audio.mute" }).catch(() => undefined);
-      void r.conv.append("thinking", "intro_done = false. Your first words must introduce yourself: you are Detective Mira, an AI character, you are investigating a case tonight, and the guest is your prime suspect. Say that before anything else, then the case, then your first question. Do not comment on what you see until you have done that.").catch(() => undefined);
-      say(r, r.prompts.opening);
+      void r.conv.append("thinking", "intro_done = false. Your first words must introduce yourself: you are Detective Mira, an AI character, you are investigating a case tonight, and the guest is your prime suspect. Say that before anything else. Do not ask a question until you have done that.").catch(() => undefined);
+      say(r, r.prompts.intro);
       setTimer(r, "introGuard", 30_000, () => {
         trace(r, "intro-forced");
-        afterIntro(r); // never leave the guest muted if the signal does not come
+        afterIntro(r, true); // never stall: after 30 seconds, say it all in one go
       });
       startHearing(r);
     },
@@ -746,12 +749,16 @@ export function useGame() {
             if (event.reason === "completed" && /mira/i.test(r.outText) && /suspect/i.test(r.outText)) {
               afterIntro(r);
             } else if (r.introTries < 2) {
-              // She was cut off or skipped it: say it again, from the top.
+              // She was cut off (the guest spoke) or skipped it: say it again, from the top.
               r.introTries += 1;
               trace(r, "intro-retry", { reason: event.reason ?? null });
               r.outText = "";
               r.speechPending = false;
-              send(r, r.prompts.opening);
+              send(r, r.prompts.intro);
+              return;
+            } else {
+              r.outText = "";
+              afterIntro(r, true); // two tries are enough: intro and question together
               return;
             }
           }

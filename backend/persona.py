@@ -206,6 +206,26 @@ def opening_prompt(card: dict, first: dict, mood: str = "", seed: int = 0) -> st
     )
 
 
+def intro_prompt(card: dict, mood: str = "", seed: int = 0) -> str:
+    """Her introduction, on its own: who she is, that the guest is her prime suspect, and what happened. No question yet."""
+    case = f'The case is "{card["title"]}": {card["blurb"]}, around {card["incident_time"]}.'
+    line = f"{INTRO} {case} {CLOSERS[seed % len(CLOSERS)]}"
+    return (
+        f"Introduce yourself now, with these words, in your own voice and in this order: \"{line}\" "
+        "You must say that you are Detective Mira, that you are investigating tonight, that the guest is your prime suspect, "
+        f"and what happened. Do NOT ask a question yet. Then stop and wait. {tone(mood)}"
+    )
+
+
+def question_prompt(first: dict, lead: str = "") -> str:
+    """Her first question, after the introduction (and after any remark about the camera)."""
+    return (
+        f"{lead}Ask, exactly: \"{first['say']}\" Then stop and wait. \n\n"
+        f"For your backend: the OPEN QUESTION is \"{first['say']}\". To judge the guest's answer: {_LOG_RULES[first['kind']]}. "
+        f"The true answer is {first.get('expected', '')} (never say it). When the guest answers, call log_answer first."
+    )
+
+
 def prod_prompt() -> str:
     return f"The guest has gone quiet. Say two to four impatient words, such as 'Well?' or 'I'm waiting.' Nothing else. {TONE}"
 
