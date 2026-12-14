@@ -72,6 +72,7 @@ type Run = {
   labels: Record<string, string>; // slot -> what it is about, for her remarks about your face
   face: ReturnType<typeof createFaceTracker> | null;
   faceComments: number;
+  facePresent: boolean | null; // what our own face reader says right now (null = it cannot tell), so she never guesses about framing
   faceBySlot: Record<string, string[]>; // expression events measured while each question was being answered
   introDone: boolean; // she has said who she is (the flag the rest of the interview waits on)
   introTries: number;
@@ -463,13 +464,17 @@ export function useGame() {
       setIntroDone(true);
       trace(r, "intro-done", { tries: r.introTries, forced });
       void r.conv.append("thinking", "intro_done = true. You have introduced yourself and the case; do not introduce yourself again. Now interrogate.").catch(() => undefined);
-      const lead = r.cameraOn
-        ? "First, look at the guest. If you cannot clearly see their whole face (only a forehead, half a face, covered, out of frame, or too dark), say so in one sharp sentence, for example: I can only see your forehead. Show me your face. If you can see them fine, say nothing about it. Then "
-        : "First, in one or two sharp sentences, say that the guest has their camera off and that you take that as a massive red flag, that an innocent person would show their face. Then ";
+      // Only what we have measured goes in the lead: her own eyes were saying "I can only see your forehead" to people
+      // sitting in frame. If our reader sees a face, she says nothing about framing; if it sees none, she says so.
+      const lead = !r.cameraOn
+        ? "First, in one or two sharp sentences, say that the guest has their camera off and that you take that as a massive red flag, that an innocent person would show their face. Then "
+        : r.facePresent === false
+          ? "First, in one sharp sentence, tell the guest that you cannot see their face and that they need to get into the frame. Then "
+          : "";
       if (!r.cameraOn) void r.conv.append("thinking", "The guest's camera is off, so you cannot see them. Never describe how they look.").catch(() => undefined);
       const q = r.prompts.question;
       if (forced) send(r, r.prompts.opening); // the intro never landed cleanly: say it all again, intro and question together
-      else send(r, lead + q.charAt(0).toLowerCase() + q.slice(1));
+      else send(r, lead ? lead + q.charAt(0).toLowerCase() + q.slice(1) : q);
     },
     [send, trace],
   );
@@ -495,6 +500,7 @@ export function useGame() {
           onLive: (l) => {
             if (!isCurrent(r)) return;
             setFaceLive(l);
+            r.facePresent = l.ready ? l.present : null;
             const t = performance.now();
             if (!l.ready && !r.reacted.faceModel) {
               r.reacted.faceModel = t;
@@ -671,6 +677,7 @@ export function useGame() {
         labels: Object.fromEntries(game.card.facts.map((f) => [f.id, f.label])),
         face: null,
         faceComments: 0,
+        facePresent: null,
         faceBySlot: {},
         introDone: false,
         introTries: 0,
