@@ -288,6 +288,8 @@ async def game_answer(game_id: str, body: Answer):
     entries = [e.__dict__ for e in game.entries]
     # She may remark on the guest's face at the dramatic moments, and now and then otherwise (never two in a row).
     observe = beat["kind"] in ("confront", "trap", "revision") or random.Random(f"{game.case.seed}:look:{len(entries)}").random() < 0.3
+    if len(entries) == 1:
+        observe = True  # an early look, so a hidden or badly framed face is noticed straight away
     if beat.get("rapid"):
         observe = False  # the rapid-fire round is quick: no extra remarks between questions
     nxt = None if beat["kind"] == "wrap" else persona.turn_result(beat, notes, entries, game.revisions(), game.mood, observe, game.said())

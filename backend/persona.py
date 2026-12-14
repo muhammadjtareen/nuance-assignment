@@ -105,6 +105,8 @@ def tone(mood: str = "") -> str:
 OBSERVE = (
     "While you say this, watch the guest's face. If you clearly see a reaction right now (a smile, a frown, looking away, "
     "a long blink, a tight jaw, fidgeting), add ONE short sentence starting with 'I notice' about that behaviour, before your question. "
+    "Also check the framing: if you cannot clearly see the guest's whole face (only a forehead, half a face, a hand or something covering it, or a dark picture), say so sharply in one sentence "
+    "starting with 'I notice', such as 'I notice I can only see your forehead. Show me your face.' That is about the camera framing, never about how they look. "
     "Never comment on their looks, age, body or feelings, and never call it proof. If you cannot clearly see anything, add nothing."
 )
 
