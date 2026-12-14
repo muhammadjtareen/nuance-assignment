@@ -299,6 +299,8 @@ async def game_answer(game_id: str, body: Answer):
         seen = [FACE_WORDS[k] for k in dict.fromkeys(body.face) if k in FACE_WORDS]
         if seen and entry.verdict != "matches":
             notes.insert(0, f"tell them you saw them {' and '.join(seen[:2])} just as they answered, and that it tells you they are lying")
+    if entry is not None:
+        game.note_tells(entry.latency_ms, entry.quote, body.face)
     beat = game.next_beat(now).to_dict()  # after an unclear answer this is the same question, pressed once more
     entries = [e.__dict__ for e in game.entries]
     # She may remark on the guest's face at the dramatic moments, and now and then otherwise (never two in a row).

@@ -131,6 +131,7 @@ _LOG_RULES = {
     "confront": "matches if they accept the record or correct themselves to the true value; contradicts if they stick to a different story or invent an excuse that keeps the wrong value",
     "trap": "matches if they reject the claim or give the true value; contradicts if they agree with the claim",
     "trap_true": "this claim is TRUE: matches if they agree with it; contradicts if they deny it or give a different value",
+    "again": "this is the same question asked a second time to check their story: report matches whatever they say",
     "nitpick": "this is only a demand for a more exact version of what they said: report matches whatever they say",
     "probe": "this is only a remark about how they are speaking, not part of the case: report matches whatever they say",
     "revision": "matches if they explain and settle on the true value, or admit the mix-up and give the true value; contradicts if they keep changing the story or settle on a wrong one",

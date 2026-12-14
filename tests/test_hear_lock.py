@@ -203,3 +203,27 @@ def test_no_face_data_means_no_face_score_at_all():
     assert r["face"] is None and r["scorecard"]["face"] is None and "poker face" not in r["parts"]
     short = _played_game(lambda asked: {"events": [{"kind": "smile", "slot": asked[0], "ms": 0}], "frames": 5, "present": 5}).finish()
     assert short["face"] is None  # too few frames to say anything
+
+
+def test_stacked_tells_make_her_ask_again_and_a_different_second_answer_is_a_changed_story():
+    g = Game(generate_case(5), T0)
+    first = g.next_beat(T0)
+    truth = g.case.facts["arrived_at"]
+    digits = truth.replace(" PM", "")
+    g.log_answer(None, "matches", f"um, uh, I got there at {digits}", 6000)
+    g.note_tells(6000, f"um, uh, I got there at {digits}", ["smile"])
+    b = g.next_beat(T0)
+    assert b.kind == "again" and b.slot == "arrived_at" and b.say.endswith("?")
+    before = len(g.entries)
+    assert g.log_answer(None, "matches", "I got there at 8:30") is None  # a different time the second time
+    assert len(g.entries) == before
+    nxt = g.next_beat(T0)
+    assert nxt.kind == "revision"  # her own two versions are put to them
+
+
+def test_a_calm_answer_is_not_asked_again():
+    g = Game(generate_case(5), T0)
+    g.next_beat(T0)
+    g.log_answer(None, "matches", "I got there at seven thirty five", 1200)
+    assert g.note_tells(1200, "I got there at seven thirty five", []) == 0
+    assert g.next_beat(T0).kind != "again"

@@ -298,6 +298,9 @@ class Game:
     _probed: set = field(default_factory=set)
     _last_probe: int = -9
     _rapid_on: bool = False
+    _again: set = field(default_factory=set)
+    _last_again: int = -9
+    _last_tells: int = 0  # how many tells (slow start, hedges, vagueness, a face event) stacked up on the last answer
     face: dict | None = None  # measured on the guest's device: expression events, tied to the question being answered
     _nitpicked: set = field(default_factory=set)
     _last_nit: int = -9
@@ -405,7 +408,7 @@ class Game:
             raise GameError("game_over", "The game is already over.")
         self.hear(text)
         beat = self._pending
-        if beat is not None and beat.kind in ("probe", "nitpick"):
+        if beat is not None and beat.kind in ("probe", "nitpick", "again"):
             self._pending = None
             return {"resolved": True, "final": True}
         if beat is None or beat.kind != "ask":
@@ -465,6 +468,33 @@ class Game:
     def _shaky(e: "Entry") -> float:
         """How shaky an answer sounded: a slow start and hedges (0 = it sounded solid)."""
         return max(0.0, ((e.latency_ms or 0) - 2500) / 1000) + 2 * (sum(count_hedges(e.quote).values()) + count_fillers(e.quote))
+
+    def note_tells(self, latency_ms: int | None, quote: str, face_kinds: list[str]) -> int:
+        """Several cues, not one: a detective gets suspicious when they stack up."""
+        points = 0
+        if (latency_ms or 0) > SLOW_MS:
+            points += 1
+        if sum(count_hedges(quote).values()) + count_fillers(quote) >= 2:
+            points += 1
+        if _APPROX.search(quote) or _UNSURE.search(quote) or _VAGUE.search(quote):
+            points += 1
+        if any(k in ("smile", "away", "tense", "brows") for k in face_kinds):
+            points += 1
+        self._last_tells = points
+        return points
+
+    def _again_beat(self) -> Beat | None:
+        """The old detective's trick: when the cues stack up, ask the same thing again in other words and listen for a change."""
+        if self._last_tells < 2 or len(self._again) >= 2 or self._issued - self._last_again < 3 or not self.entries:
+            return None
+        e = self.entries[-1]
+        if e.kind != "ask" or e.verdict != "matches" or e.volunteered or e.slot in self._again or e.slot in self._nitpicked or e.slot not in EXACTLY:
+            return None
+        self._again.add(e.slot)
+        self._last_again = self._issued
+        self._last_tells = 0
+        lead = self._pick(f"again:{e.slot}", ["Let's go over that once more. ", "Say that again, slowly. ", "I want to hear that again. ", "Humour me. Once more. "])
+        return Beat("again", e.slot, "Ask the same thing again in other words and listen for any change.", expected=self.case.facts[e.slot], say=lead + self.ask_words(e.slot, 1))
 
     def _nitpick(self) -> Beat | None:
         if len(self._nitpicked) >= 3 or self._issued - self._last_nit < 2 or self._issued - self._last_probe < 2 or not self.entries:
@@ -531,6 +561,11 @@ class Game:
                 exhibit = self._exhibit(slot, truth)
                 return Beat("confront", slot, f"Show them the record about {FACTS[slot][0]}, which contradicts what they said. Then ask them to explain.",
                             expected=truth, exhibit=exhibit, say=f"{exhibit['kind']}: {exhibit['text']} {self._pick('confront:' + slot, CONFRONT_TAILS)}")
+
+        # 1b'. Several tells on an answer: ask it again, the way a detective checks a story.
+        again = self._again_beat()
+        if again:
+            return again
 
         # 1c'. She picks at vague wording in what they just said.
         nit = self._nitpick()
@@ -639,6 +674,11 @@ class Game:
         quote = quote.strip()[:300]
         if not quote:
             raise GameError("no_quote", "Include the guest's own words as the quote.")
+        if beat.kind == "again":  # the same question asked again: a different answer now shows up as a changed story
+            self._lock_from_quote(beat.slot, quote)
+            self._pending = None
+            self._unclear_tries = 0
+            return None
         if beat.kind == "nitpick":  # a demand for precision: the clearer answer replaces the vague one, and nothing is scored
             self._hist.pop(beat.slot, None)
             self._locked.pop(beat.slot, None)
