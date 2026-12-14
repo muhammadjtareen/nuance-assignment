@@ -150,3 +150,23 @@ def test_she_nitpicks_vague_wording_and_a_clearer_answer_replaces_it():
     before = len(g.entries)
     assert g.log_answer(None, "unclear", f"I got there at {digits} exactly") is None
     assert len(g.entries) == before and g.heard["arrived_at"]["value"] == truth and g.heard["arrived_at"]["previous"] == []
+
+
+def test_the_memory_append_fits_nuances_limit_and_keeps_what_matters():
+    from backend.persona import APPEND_LIMIT, compact_memory
+
+    entries = [{"label": f"detail {i}", "quote": "a fairly long answer about this detail " * 3, "verdict": "matches" if i % 2 else "contradicts"} for i in range(12)]
+    revs = [{"label": "when you arrived", "previous": ["7:20 PM"], "value": "8:00 PM"}]
+    said = [f"A line she said number {i}, long enough to take some room in the block." * 2 for i in range(8)]
+    m = compact_memory(entries, revs, said)
+    assert len(m) <= APPEND_LIMIT == 1900
+    assert "CHANGED STORY" in m and "7:20 PM" in m and "detail 11" in m and "You already said" in m
+
+
+def test_the_spoken_verdict_is_shorter_than_the_written_one():
+    from backend.game import _short_reason
+
+    long = 'you said "I was at the place that I have always gone on a Friday evening with friends" about where you were at 8:00 PM, and the record says otherwise'
+    short = _short_reason(long)
+    assert len(short) < len(long) - 25 and "..." in short and short.endswith("but the record disagrees")
+    assert _short_reason('you said "the library" about where, and the record says otherwise').startswith('you said "the library"')

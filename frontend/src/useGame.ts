@@ -541,8 +541,9 @@ export function useGame() {
         r.pendingSlot = res.beat.slot ?? null;
         // Nuance's advice for what the page learns mid-call: pass it along as a thinking line, so the voice persona
         // (not only the backend) always knows what the guest said and what she has already said.
-        const memory = typeof res.next.memory === "string" ? res.next.memory : "";
-        if (memory) void r.conv.append("thinking", memory.slice(0, 1200)).catch((e) => trace(r, "append-failed", { error: String(e) }));
+        // (An append holds at most 2,000 characters, so the server sends a compact version built to fit, newest first.)
+        const memory = typeof res.next.memory_note === "string" ? res.next.memory_note : "";
+        if (memory) void r.conv.append("thinking", memory.slice(0, 1990)).catch((e) => trace(r, "append-failed", { error: String(e) }));
         // reply: true -> she continues in this same turn and says the next move, in these exact words.
         return { output: { ok: true, ...res.next }, reply: true };
       } catch (e) {

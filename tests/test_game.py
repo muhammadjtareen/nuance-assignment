@@ -459,7 +459,7 @@ def test_a_changed_story_is_the_first_reason_given():
     game.hear("I got home by taxi. Actually no, I rode my bike.")
     Player(game, wrong={"arrived_at", "where", "food"}).play({"confront": "contradicts", "revision": "contradicts", "trap": "contradicts"})
     statement = result(game)["statement"]
-    assert statement.index("changed your story") < statement.index("the record says otherwise")
+    assert statement.index("changed your story") < statement.index("the record disagrees")
     assert "First, you changed your story" in statement
 
 

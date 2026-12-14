@@ -115,6 +115,16 @@ CORE_ORDER = ["arrived_at", "where", "with_whom", "food", "drank", "left_at", "t
 REVISION_SLOTS = ["arrived_at", "where", "with_whom", "food", "left_at", "transport"]  # where the listener is reliable
 
 
+def _short_reason(reason: str) -> str:
+    """A reason as she says it aloud: quotes cut to a few words, and the stock endings made shorter."""
+    def clip(m: "re.Match[str]") -> str:
+        words = m.group(1).split()
+        return '"' + (" ".join(words[:5]) + "..." if len(words) > 6 else m.group(1)) + '"'
+
+    text = re.sub(r'"([^"]*)"', clip, reason)
+    return text.replace(", and the record says otherwise", ", but the record disagrees")
+
+
 def _same(a: str, b: str) -> bool:
     """The same answer: identical, or two clock times within the listener's tolerance."""
     if a == b:
@@ -747,6 +757,7 @@ class Game:
             reasons.append(f"you hedged {self.tells['hedges']} times")
         reasons += [f"you took {e.latency_ms / 1000:.1f} seconds to start answering {e.label}" for e in sorted(timed, key=lambda e: -(e.latency_ms or 0)) if (e.latency_ms or 0) > SLOW_MS]
         highlights = [r[0].upper() + r[1:] + "." for r in reasons]
+        spoken = [_short_reason(r) for r in reasons]
 
         def speak(items: list[str]) -> str:
             """Spoken as a short list she can deliver: 'First, … Second, … Third, …'."""
@@ -758,7 +769,7 @@ class Game:
 
         say = {"charged": "We have enough evidence to charge you.", "cleared": "Your alibi holds. You're free to go."}.get(outcome or "", "There wasn't enough said to reach a verdict.")
         if outcome == "charged":
-            statement = f"We have enough evidence to charge you, {speak(reasons[:3])}" if reasons else "We have enough evidence to charge you, because your story did not hold together."
+            statement = f"We have enough evidence to charge you, {speak(spoken[:3])}" if reasons else "We have enough evidence to charge you, because your story did not hold together."
         else:
             statement = say
         card = self._scorecard(ratio, quick, len(tracked), len(revised), outcome)

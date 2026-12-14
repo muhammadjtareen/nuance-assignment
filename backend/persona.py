@@ -159,6 +159,32 @@ def context_block(entries: list[dict], revisions: list[dict] | None = None, said
     return out
 
 
+APPEND_LIMIT = 1900  # Nuance: an append's content is at most 2,000 characters
+
+
+def compact_memory(entries: list[dict], revisions: list[dict] | None = None, said: list[str] | None = None, limit: int = APPEND_LIMIT) -> str:
+    """The same memory in one short block that fits in a single append (the voice persona gets this one),
+    most important first so that nothing vital is ever cut: changed stories, then recent answers, then her own last lines."""
+    mark = {"matches": "ok", "contradicts": "WRONG", "unclear": "unclear", "missing": "none"}
+    out = "Memory of this interview so far."
+    for r in revisions or []:
+        out += f' CHANGED STORY, {r["label"]}: first "{r["previous"][-1]}", now "{r["value"]}".'
+    rows = [f'{e["label"]}: "{str(e["quote"])[:60]}" ({mark.get(e["verdict"], e["verdict"])})' for e in entries]
+    kept: list[str] = []
+    for row in reversed(rows):  # newest first; the oldest drop first if there is no room
+        if len(out) + sum(len(k) + 2 for k in kept) + len(row) + 40 > limit - 500:
+            break
+        kept.insert(0, row)
+    if kept:
+        out += " Guest said: " + "; ".join(kept) + "."
+    lines = [f'"{t[:90]}"' for t in (said or [])[-5:]]
+    while lines and len(out) + len(" You already said (never repeat): ") + sum(len(x) + 2 for x in lines) > limit:
+        lines.pop(0)
+    if lines:
+        out += " You already said (never repeat): " + "; ".join(lines) + "."
+    return out[:limit]
+
+
 def turn_result(beat: dict, notes: list[str], entries: list[dict], revisions: list[dict] | None = None, mood: str = "", observe: bool = False, said: list[str] | None = None) -> dict:
     """The tool result: her next move as exact words, how to judge the answer to it, and her memory."""
     kind = beat["kind"]
@@ -180,6 +206,7 @@ def turn_result(beat: dict, notes: list[str], entries: list[dict], revisions: li
     memory = context_block(entries, revisions, said)
     if memory:
         out["memory"] = memory
+        out["memory_note"] = compact_memory(entries, revisions, said)
     return out
 
 
