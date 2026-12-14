@@ -4,9 +4,10 @@ export type Fx = {
   user: () => number; // 0..1, the guest's microphone
   spikes: number; // count of hedges / ums heard live (only ever grows)
   waitSince: number | null; // performance.now() when she stopped and the guest has not started
+  hold: boolean; // she is deliberately letting the silence sit
 };
 
-export const newFx = (): Fx => ({ avatar: () => 0, user: () => 0, spikes: 0, waitSince: null });
+export const newFx = (): Fx => ({ avatar: () => 0, user: () => 0, spikes: 0, waitSince: null, hold: false });
 
 export type Meter = { level: () => number; close: () => void };
 

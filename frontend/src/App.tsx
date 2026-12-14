@@ -284,7 +284,7 @@ export function App() {
       const el = roomRef.current;
       if (!el) return;
       const w = g.fx.current.waitSince;
-      const hush = w !== null && g.phase === "interview" && performance.now() - w > 3000 ? 1 : 0;
+      const hush = g.fx.current.hold || (w !== null && g.phase === "interview" && performance.now() - w > 3000) ? 1 : 0;
       el.style.setProperty("--voice", g.fx.current.avatar().toFixed(2));
       el.style.setProperty("--hush", String(hush));
     };
@@ -346,7 +346,7 @@ export function App() {
 
   const status =
     g.phase === "briefing" && !g.cardVisible ? "Taking her seat…" :
-    g.phase === "interview" ? (g.speaking === "avatar" ? "Speaking" : g.speaking === "user" ? "Listening" : "Waiting on you") :
+    g.phase === "interview" ? (g.holding ? "Letting it sit…" : g.speaking === "avatar" ? "Speaking" : g.speaking === "user" ? "Listening" : "Waiting on you") :
     g.phase === "verdict" ? "Passing sentence" : "";
 
   return (

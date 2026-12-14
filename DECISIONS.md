@@ -18,7 +18,7 @@ Passcode: none
 3. **No database; games live in memory.** I built Postgres/RAG first and removed it. Cost: a restart ends games in progress, and it runs on one instance.
 
 **Deliberately not done:** accounts or history, a second persona, measured face or gaze (her "I notice" remarks are unscored, not proof).
-**One more week:** good cop / bad cop as two personas; on-device face landmarks; a daily shared case; saved scores; replace remaining timers with API events.
+**One more week:** make the engine a scene runner (beats, objectives, cues from a script file) and the persona a rehearsal partner for an actor: she cues lines, reacts, holds dramatic silences, and measures pickup timing, with a second persona on a second conversation for a full ensemble. Also: on-device face landmarks, saved scores, and replacing the remaining timers with API events.
 **Rough edges:** a few timers still sit beside the API events (cutoff, prods, a retry on the verdict); the free host sleeps when idle.
 
 **One real mistake and the check that caught it.** My scoring charged someone who told the truth: the backend model inverted verdicts on false claims and the listener trusted garbled transcripts. I found it reading the per-game trace (`logs/*.jsonl`), then replayed that real game as a regression test (72 CHARGED became 89 CLEARED). Later logs showed the diagram drawing the wrong time, which led to the quote-over-transcript fix.

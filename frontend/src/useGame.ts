@@ -22,6 +22,7 @@ export const CARD_MS = 30_000;
 const PROD_AFTER_MS = 7_000; // she asked, you said nothing
 /** The hard stop, counted from pressing Start: she cuts in so that the goodbye lands before 5:00. */
 export const CUTOFF_MS = 280_000;
+const SILENCE_MS = 3_500; // how long she lets a silence sit after you slip
 const RAPID_PROD_MS = 6_000; // ...and in the rapid-fire round she loses patience a little sooner
 const NUDGE_AFTER_MS = 5_000; // you answered but she hasn't reported it
 const HEAR_EVERY_MS = 1_000;
@@ -66,6 +67,7 @@ type Run = {
   reacted: Record<string, number>; // when she last reacted to each kind of event
   hiddenAt: number | null;
   walkedOut: boolean;
+  silences: number; // dramatic pauses used so far
   // one instruction at a time: she must finish one before we send the next
   speechPending: boolean;
   queued: string | null;
@@ -96,6 +98,7 @@ export function useGame() {
   const audio = useRef<{ ctx: AudioContext | null; avatar: Meter | null; user: Meter | null }>({ ctx: null, avatar: null, user: null });
   const [cameraOn, setCameraOn] = useState(false);
   const [callEnded, setCallEnded] = useState(false);
+  const [holding, setHolding] = useState(false);
   const [pressedAt, setPressedAt] = useState<number | null>(null);
 
   const [phase, setPhase] = useState<Phase>("idle");
@@ -352,6 +355,19 @@ export function useGame() {
           return;
         }
         setExhibit(res.beat.exhibit ?? null);
+        // When you slip, she doesn't rush in: she lets the silence sit (at most twice, never in the rapid round or near the end).
+        const last = res.board.entries[res.board.entries.length - 1];
+        const slipped = last && (last.kind === "confront" || last.kind === "revision" || (last.kind === "trap" && last.verdict === "contradicts"));
+        if (slipped && !r.pendingRapid && r.silences < 2 && performance.now() - r.t0 < 200_000) {
+          r.silences += 1;
+          trace(r, "silence", { ms: SILENCE_MS });
+          fx.current.hold = true;
+          setHolding(true);
+          await new Promise((resolve) => window.setTimeout(resolve, SILENCE_MS));
+          fx.current.hold = false;
+          setHolding(false);
+          if (!isCurrent(r) || r.stage !== "interview") return { output: { ok: true, note: "The game is over." }, reply: false };
+        }
         r.pendingRapid = Boolean((res.beat as { rapid?: boolean }).rapid);
         r.pendingKind = res.beat.kind;
         r.pendingSlot = res.beat.slot ?? null;
@@ -568,6 +584,7 @@ export function useGame() {
         reacted: {},
         hiddenAt: null,
         walkedOut: false,
+        silences: 0,
         speechPending: false,
         queued: null,
         beatBusy: false,
@@ -826,6 +843,6 @@ export function useGame() {
 
   return {
     videoRef, audioRef, phase, card, cardVisible, board, result, problem, notice, speaking, endNote, startedAt,
-    exhibit, tells, hedgeTerms, heard, liveText, selfRef, fx, cameraOn, callEnded, pressedAt, attachSelf, start, hangUp, reset, cardReady,
+    exhibit, tells, hedgeTerms, heard, liveText, selfRef, fx, cameraOn, callEnded, pressedAt, holding, attachSelf, start, hangUp, reset, cardReady,
   };
 }
