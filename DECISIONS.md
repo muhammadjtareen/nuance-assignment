@@ -23,4 +23,4 @@ Passcode: none
 
 **One real mistake and the check that caught it.** My scoring charged someone who told the truth: the backend model inverted verdicts on false claims and the listener trusted garbled transcripts. I found it reading the per-game trace (`logs/*.jsonl`), then replayed that real game as a regression test (72 CHARGED became 89 CLEARED). Later logs showed the diagram drawing the wrong time, which led to the quote-over-transcript fix.
 
-**Time.** About an hour of setup came before the clock (hello page, Quickstart, a Postgres/RAG experiment, visible in the git history before 8:57 PM), then roughly 6 hours on the build. An AI coding agent did most of the typing; see TRANSCRIPT.md.
+**Time.** About an hour of setup came before the clock (hello page, Quickstart, a Postgres/RAG experiment, visible in the git history before 8:57 PM), then roughly 5.5 hours on the build. An AI coding agent did most of the typing; see TRANSCRIPT.md.
