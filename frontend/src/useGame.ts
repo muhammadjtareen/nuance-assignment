@@ -811,7 +811,7 @@ export function useGame() {
           // listen until the interview starts. (Nuance: send nothing before session.started; a floor hold keeps her quiet,
           // and a muted microphone is heard as silence.)
           if (r.stage === "waiting") {
-            void r.conv.sendInterfaceEvent({ type: "session.floor.hold", reason: "The guest is still learning their alibi. Stay silent until told to begin." }).catch(() => undefined);
+            void r.conv.sendInterfaceEvent({ type: "session.floor.hold", ends_on_speech: false, reason: "The guest is still learning their alibi. Stay silent until told to begin." }).catch(() => undefined);
             void r.conv.sendInterfaceEvent({ type: "session.input_audio.mute" }).catch(() => undefined);
           }
           maybeOpen(r);
