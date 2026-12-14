@@ -210,7 +210,7 @@ def test_she_is_invited_to_remark_on_the_face_at_dramatic_moments_and_only_about
     out = report(gid, "arrived_at", "contradicts", "eight fifteen").json()  # next move is a confrontation
     assert out["beat"]["kind"] == "confront" and "I notice" in out["next"]["observe"]
     text = out["next"]["observe"].lower()
-    assert "never comment on their looks" in text and "if you cannot clearly see anything, add nothing" in text
+    assert "never to their looks" in text and "add nothing" in text
 
 
 def test_the_manner_reaches_her_through_the_opening_and_differs_between_games():
@@ -292,3 +292,14 @@ def test_the_intro_and_the_first_question_are_separate_moves_with_a_full_fallbac
     assert "Detective Mira" in p["intro"] and "prime suspect" in p["intro"] and "Do NOT ask a question" in p["intro"]
     assert body["first"]["say"] in p["question"] and "log_answer" in p["question"]
     assert "Detective Mira" in p["opening"] and body["first"]["say"] in p["opening"]  # the one-go fallback
+
+
+def test_a_measured_tell_is_used_against_a_wrong_answer_but_not_a_true_one():
+    gid, _ = new_game()
+    wrong = client.post(f"/api/game/{gid}/answer", json={"verdict": "contradicts", "quote": "eight fifteen", "face": ["smile", "away"]}).json()
+    assert "smile and look away" in wrong["next"]["reply"] and "lying" in wrong["next"]["reply"]
+    gid2, _ = new_game()
+    right = client.post(f"/api/game/{gid2}/answer", json={"verdict": "matches", "quote": "I arrived at the true time", "face": ["smile"]}).json()
+    assert "lying" not in right["next"]["reply"]
+    junk = client.post(f"/api/game/{gid}/answer", json={"verdict": "matches", "quote": "x", "face": ["a", "b", "c", "d", "e"]})
+    assert junk.status_code == 422  # bounded

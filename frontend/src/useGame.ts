@@ -72,6 +72,7 @@ type Run = {
   labels: Record<string, string>; // slot -> what it is about, for her remarks about your face
   face: ReturnType<typeof createFaceTracker> | null;
   faceComments: number;
+  faceBySlot: Record<string, string[]>; // expression events measured while each question was being answered
   introDone: boolean; // she has said who she is (the flag the rest of the interview waits on)
   introTries: number;
   // one instruction at a time: she must finish one before we send the next
@@ -462,9 +463,6 @@ export function useGame() {
       setIntroDone(true);
       trace(r, "intro-done", { tries: r.introTries, forced });
       void r.conv.append("thinking", "intro_done = true. You have introduced yourself and the case; do not introduce yourself again. Now interrogate.").catch(() => undefined);
-      if (r.cameraOn) {
-        void r.conv.append("thinking", "Standing rule for this interview: whenever you cannot clearly see the whole of the guest's face on camera (only their forehead, half the face, covered by a hand or hair, out of frame, or too dark), say so in one short sharp sentence as a detective would, for example: I can only see your forehead, show me your face. Say it again only if the framing changes. Throughout the interview you also read behaviour like a detective: when you clearly see a change in the guest's facial expression (a smirk, raised eyebrows, pressed lips, an eye roll, a frown, a smile at the wrong moment) or you see them glancing away, fidgeting, hesitating or avoiding the camera, say so, and often tie it to the words they just said, in one short sentence starting with I notice, as a challenge and never as proof. Never comment on their looks, age, body or feelings, and never give advice. The framing remark is about the camera, never about how they look.").catch(() => undefined);
-      }
       const lead = r.cameraOn
         ? "First, look at the guest. If you cannot clearly see their whole face (only a forehead, half a face, covered, out of frame, or too dark), say so in one sharp sentence, for example: I can only see your forehead. Show me your face. If you can see them fine, say nothing about it. Then "
         : "First, in one or two sharp sentences, say that the guest has their camera off and that you take that as a massive red flag, that an innocent person would show their face. Then ";
@@ -511,16 +509,9 @@ export function useGame() {
             if (!isCurrent(r)) return;
             setFaceEvents((prev) => [...prev.slice(-5), ev]);
             trace(r, "face", { kind: ev.kind, slot: ev.slot });
-            if (ev.kind === "lost" || ev.slot === null || r.stage !== "interview" || r.faceComments >= 6) return;
-            const about = r.labels[ev.slot] ?? "that";
-            const said: Record<string, string> = {
-              smile: `The guest's camera, measured just now, shows they smiled while answering about ${about}. In one short sentence starting with I notice, tell them you saw that smile and that it makes you doubt them.`,
-              brows: `The guest's camera, measured just now, shows they raised their eyebrows while answering about ${about}. In one short sentence starting with I notice, tell them you saw that and want to know why.`,
-              tense: `The guest's camera, measured just now, shows their face tighten (a frown or pressed lips) while answering about ${about}. In one short sentence starting with I notice, say you saw that.`,
-              away: `The guest's camera, measured just now, shows they turned their face away while answering about ${about}. In one short sentence starting with I notice, tell them to look at you.`,
-            };
-            r.faceComments += 1;
-            react(r, `face-${ev.kind}`, `${said[ev.kind]} It is a measured expression: behaviour only, never about their looks or feelings, and never proof.`);
+            // Not commented on live: a detective brings a tell up against a liar. The events are kept per question and
+            // handed to her with the answer, and she uses them only if the answer was wrong or unclear.
+            if (ev.kind !== "lost" && ev.slot) (r.faceBySlot[ev.slot] ??= []).push(ev.kind);
           },
         });
         r.face.start();
@@ -572,7 +563,7 @@ export function useGame() {
         }
         // Give the listener the guest's latest words first, so the timeline can place what they claimed.
         await api.hear(r.gameId, r.allText).then((h) => isCurrent(r) && setHeard(h.heard)).catch(() => undefined);
-        const res = await api.answer(r.gameId, { verdict, quote, latency_ms: latency });
+        const res = await api.answer(r.gameId, { verdict, quote, latency_ms: latency, face: [...new Set(r.faceBySlot[r.pendingSlot ?? ""] ?? [])].slice(0, 4) });
         if (!isCurrent(r)) return { output: { ok: true }, reply: false };
         clearTimer(r, "nudge");
         setBoard(res.board);
@@ -680,6 +671,7 @@ export function useGame() {
         labels: Object.fromEntries(game.card.facts.map((f) => [f.id, f.label])),
         face: null,
         faceComments: 0,
+        faceBySlot: {},
         introDone: false,
         introTries: 0,
         speechPending: false,

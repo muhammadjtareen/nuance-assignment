@@ -171,6 +171,10 @@ class Answer(BaseModel):
     verdict: str = Field(max_length=20)
     quote: str = Field(max_length=600)
     latency_ms: int | None = Field(default=None, ge=0, le=600_000)
+    face: list[str] = Field(default_factory=list, max_length=4)  # expression events measured in the browser while they answered
+
+
+FACE_WORDS = {"smile": "smile", "brows": "raise their eyebrows", "tense": "tighten their face", "away": "look away"}
 
 
 class BeatRequest(BaseModel):
@@ -291,14 +295,19 @@ async def game_answer(game_id: str, body: Answer):
             notes.append(reaction)
         if entry.latency_ms is not None and entry.latency_ms > SLOW_MS:
             notes.append(f"remark dryly that they took {entry.latency_ms / 1000:.1f} seconds to start answering")
+        # A detective uses a tell against a liar, not against someone who is telling the truth.
+        seen = [FACE_WORDS[k] for k in dict.fromkeys(body.face) if k in FACE_WORDS]
+        if seen and entry.verdict != "matches":
+            notes.insert(0, f"tell them you saw them {' and '.join(seen[:2])} just as they answered, and that it tells you they are lying")
     beat = game.next_beat(now).to_dict()  # after an unclear answer this is the same question, pressed once more
     entries = [e.__dict__ for e in game.entries]
     # She may remark on the guest's face at the dramatic moments, and now and then otherwise (never two in a row).
-    observe = beat["kind"] in ("confront", "trap", "revision") or random.Random(f"{game.case.seed}:look:{len(entries)}").random() < 0.85
-    if len(entries) == 1:
-        observe = True  # an early look, so a hidden or badly framed face is noticed straight away
+    # She mentions what she sees on the guest's face when it fits a lie or a challenge, the way a detective would,
+    # not as a running commentary: on confrontations, traps, changed stories and after a wrong or unclear answer.
+    last = entries[-1] if entries else None
+    observe = beat["kind"] in ("confront", "trap", "revision") or bool(last and last["verdict"] in ("contradicts", "unclear"))
     if beat.get("rapid") or (beat.get("exhibit") or {}).get("kind") == "Your own words":
-        observe = False  # no extra remarks in the rapid round, or around her reading their own words back (it only repeats it)
+        observe = False  # no extra remarks in the rapid round, or around her reading their own words back
     nxt = None if beat["kind"] == "wrap" else persona.turn_result(beat, notes, entries, game.revisions(), game.mood, observe, game.said())
     debuglog.write(game_id, "server", "answer", {**body.model_dump(), "next": beat, "result": nxt})
     return {"ok": True, "board": game.board(now), "beat": beat, "next": nxt, "heard": list(game.heard.values())}
