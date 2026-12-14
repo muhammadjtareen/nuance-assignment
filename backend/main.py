@@ -4,6 +4,7 @@ and serves the built React app."""
 import logging
 import os
 import secrets
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import httpx
@@ -11,6 +12,8 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+
+from . import db
 
 ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT / ".env")
@@ -20,12 +23,30 @@ DIST = ROOT / "frontend" / "dist"
 UID_COOKIE = "nl_uid"
 
 log = logging.getLogger("uvicorn.error")
-app = FastAPI(title="Nuance assistant")
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    await db.init_db()
+    yield
+    await db.close_db()
+
+
+app = FastAPI(title="Nuance assistant", lifespan=lifespan)
 
 
 @app.get("/api/health")
 async def health():
-    return {"ok": True}
+    # "ok" stays true even without a database, so Render keeps the service up.
+    return {"ok": True, "db": db.db_ready()}
+
+
+@app.get("/api/health/db")
+async def health_db():
+    # Separate from /api/health on purpose: Render's health check must not
+    # fail (and restart the app) just because the database is down.
+    result = await db.check_db()
+    return JSONResponse(result, status_code=200 if result["ok"] else 503)
 
 
 @app.post("/api/nuance-token")
