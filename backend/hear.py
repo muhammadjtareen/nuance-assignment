@@ -58,6 +58,7 @@ _LEAVE = re.compile(r"\b(left|leave|leaving|head(?:ed)? home|went home|go home|w
 _DIGIT_TIME = re.compile(r"(?<![\d:])(\d{1,2})[:.](\d{2})\s*(a\.?m\.?|p\.?m\.?)?(?!\d)")
 _WORD_TIME = re.compile(rf"\b({_HOUR})\s+({_MIN_WORDS})\b")
 _RELATIVE = re.compile(rf"\b(half past|quarter past|quarter to|ten past|ten to|five past|five to)\s+({_HOUR})\b")
+_MIXED = re.compile(rf"(?<![\d:])\b({_HOUR}|\d{{1,2}})\s+([0-5]\d)\s*(?:a\.?m\.?|p\.?m\.?)?(?!\d)(?!\s*(?:people|minutes|hours|of|times|things|friends|dollars|pounds))")  # "seven 50 PM", "7 50"
 _BARE = re.compile(rf"\b(?:at|around|about|by|until|till|roughly)\s+({_HOUR}|\d{{1,2}})(?:\s+o'?clock)?\b(?!\s*(?:people|minutes|hours|of|times|things|friends))")
 
 
@@ -105,6 +106,12 @@ def find_times(text: str) -> list[tuple[int, int]]:
         minute = _words_to_minutes(m.group(2))
         t = _clock(_UNITS[m.group(1)], minute) if minute is not None else None
         if t is not None:
+            found[m.start()] = t
+    for m in _MIXED.finditer(low):
+        raw = m.group(1)
+        hour = int(raw) if raw.isdigit() else _UNITS[raw]
+        t = _clock(hour, int(m.group(2)))
+        if t is not None and not any(abs(m.start() - p) < 14 for p in found):
             found[m.start()] = t
     for m in _RELATIVE.finditer(low):
         phrase, hour = m.group(1), _UNITS[m.group(2)]
@@ -194,4 +201,22 @@ def parse(text: str, case: Case) -> dict[str, dict]:
             "verdict": "matches" if abs(t - truth) <= TIME_TOLERANCE_MIN else "contradicts",
             "quote": _snippet(text, pos, pos + 12), "previous": earlier,
         }
+    return heard
+
+
+def parse_for(quote: str, case: Case, slot: str) -> dict[str, dict]:
+    """Read her quote of an answer. Like parse(), but when the open question is about a time, a bare
+    time in the quote ("I might have been seven twenty") is the answer even with no 'arrived' word near it."""
+    heard = parse(quote, case)
+    if slot in ("arrived_at", "left_at") and slot not in heard:
+        times = find_times(quote)
+        if times:
+            pos, t = times[-1]
+            truth = minutes(case.facts[slot])
+            earlier = [format_clock(o) for _, o in times[:-1] if abs(o - t) > TIME_TOLERANCE_MIN]
+            heard[slot] = {
+                "slot": slot, "label": FACTS[slot][0], "value": format_clock(t),
+                "verdict": "matches" if abs(t - truth) <= TIME_TOLERANCE_MIN else "contradicts",
+                "quote": _snippet(quote, pos, pos + 12), "previous": list(dict.fromkeys(earlier)),
+            }
     return heard

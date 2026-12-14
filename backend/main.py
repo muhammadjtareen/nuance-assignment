@@ -228,7 +228,7 @@ async def game_beat(game_id: str, body: BeatRequest | None = None):
     notes = [n[:300] for n in (body.notes if body else [])]
     if not beat_obj.repeat and game.entries:
         last = game.entries[-1]
-        reaction = persona.reaction_note(last.kind, last.verdict)
+        reaction = persona.reaction_note("trap_true" if last.claim_true else last.kind, last.verdict)
         if reaction:
             notes.insert(0, reaction)
         if last.latency_ms is not None and last.latency_ms > SLOW_MS:
@@ -248,7 +248,7 @@ async def game_answer(game_id: str, body: Answer):
     now = time.time()
     notes: list[str] = []
     if entry is not None:
-        reaction = persona.reaction_note(entry.kind, entry.verdict)
+        reaction = persona.reaction_note("trap_true" if entry.claim_true else entry.kind, entry.verdict)
         if reaction:
             notes.append(reaction)
         if entry.latency_ms is not None and entry.latency_ms > SLOW_MS:
@@ -259,7 +259,7 @@ async def game_answer(game_id: str, body: Answer):
     observe = beat["kind"] in ("confront", "trap", "revision") or random.Random(f"{game.case.seed}:look:{len(entries)}").random() < 0.3
     nxt = None if beat["kind"] == "wrap" else persona.turn_result(beat, notes, entries, game.revisions(), game.mood, observe)
     debuglog.write(game_id, "server", "answer", {**body.model_dump(), "next": beat, "result": nxt})
-    return {"ok": True, "board": game.board(now), "beat": beat, "next": nxt}
+    return {"ok": True, "board": game.board(now), "beat": beat, "next": nxt, "heard": list(game.heard.values())}
 
 
 @app.post("/api/game/{game_id}/finish")

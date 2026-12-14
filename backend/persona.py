@@ -104,7 +104,7 @@ def tone(mood: str = "") -> str:
 
 OBSERVE = (
     "While you say this, watch the guest's face. If you clearly see a reaction right now (a smile, a frown, looking away, "
-    "a long blink, a tight jaw), add ONE short sentence starting with 'I notice' about that behaviour, before your question. "
+    "a long blink, a tight jaw, fidgeting), add ONE short sentence starting with 'I notice' about that behaviour, before your question. "
     "Never comment on their looks, age, body or feelings, and never call it proof. If you cannot clearly see anything, add nothing."
 )
 
@@ -117,6 +117,8 @@ _REACTIONS = {
     ("revision", "contradicts"): "open scorn that the story keeps changing",
     ("trap", "matches"): "grudging irritation that they did not fall for it",
     ("trap", "contradicts"): "pouncing: they just agreed with something that was not true",
+    ("trap_true", "matches"): "grudging: that one was true and they owned up to it",
+    ("trap_true", "contradicts"): "pouncing: they just denied something that was true",
     ("derive", "matches"): "unimpressed",
     ("derive", "contradicts"): "as if that did not add up",
 }
@@ -126,6 +128,8 @@ _LOG_RULES = {
     "derive": "matches if they give an equivalent answer; contradicts if not; unclear only if there is no usable answer",
     "confront": "matches if they accept the record or correct themselves to the true value; contradicts if they stick to a different story or invent an excuse that keeps the wrong value",
     "trap": "matches if they reject the claim or give the true value; contradicts if they agree with the claim",
+    "trap_true": "this claim is TRUE: matches if they agree with it; contradicts if they deny it or give a different value",
+    "probe": "this is only a remark about how they are speaking, not part of the case: report matches whatever they say",
     "revision": "matches if they explain and settle on the true value, or admit the mix-up and give the true value; contradicts if they keep changing the story or settle on a wrong one",
 }
 
@@ -162,7 +166,7 @@ def turn_result(beat: dict, notes: list[str], entries: list[dict], revisions: li
         "reply": reply + " Nothing else.",
         "open_question": {
             "say": say,
-            "judge_their_next_answer": _LOG_RULES[kind],
+            "judge_their_next_answer": _LOG_RULES["trap_true" if beat.get("claim_true") else kind],
             "true_answer": beat.get("expected", ""),
         },
     }
@@ -177,10 +181,10 @@ def turn_result(beat: dict, notes: list[str], entries: list[dict], revisions: li
 # Every game opens the same way, so the guest always knows who she is and what they are accused of.
 INTRO = "Hello. I am Detective Mira. I am investigating a case tonight, and you are my prime suspect."
 CLOSERS = [
-    "You say you have an alibi. Let's hear it.",
-    "I'm not in a good mood, so let's start.",
-    "Try not to waste my evening.",
-    "Everyone has an alibi. Let's see whether yours holds.",
+    "Sit down. You say you have an alibi. I want every detail of it.",
+    "I'm not in a good mood, so let's start. Don't leave anything out.",
+    "Try not to waste my evening. I check everything you say.",
+    "Everyone has an alibi. Let's see whether yours holds up.",
 ]
 
 
@@ -208,7 +212,7 @@ def beat_prompt(beat: dict, notes: list[str], entries: list[dict] | None = None,
     remark = " ".join(f"First, {n}." for n in notes if not n.startswith("react"))
     text = (
         f"{remark} {before} Then say, exactly: \"{beat.get('say', '')}\" Then stop and wait. "
-        f"For your backend: judge their answer as: {_LOG_RULES[kind]}. The true answer is {beat.get('expected', '')} (never say it). "
+        f"For your backend: judge their answer as: {_LOG_RULES['trap_true' if beat.get('claim_true') else kind]}. The true answer is {beat.get('expected', '')} (never say it). "
         f"When they answer, call log_answer first. {TONE}"
     ).strip()
     ctx = context_block(entries or [], revisions)

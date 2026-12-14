@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createNuanceConversation, type ToolCall } from "@nuancelabs/js-sdk";
+import { audioContext, makeMeter, newFx, TELL_WORDS, type Fx, type Meter } from "./fx";
 import { api, explain, type Board, type Card, type Exhibit, type Pin, type Problem, type Result, type Tells } from "./api";
 
 type Conversation = ReturnType<typeof createNuanceConversation>;
@@ -23,6 +24,7 @@ const NUDGE_AFTER_MS = 5_000; // you answered but she hasn't reported it
 const HEAR_EVERY_MS = 1_000;
 const SPEECH_GUARD_MS = 6_000; // an instruction we sent that she never started speaking
 const TRACE_EVERY_MS = 2_000;
+const GREETING = /^\W*(yeah|yes|yep|yup|hello|hi|hey|okay|ok|sure|alright|right|hm+|uh[- ]?huh|good evening|hi there)\W*$/i;
 
 type Stage = "waiting" | "interview" | "wrapping" | "done";
 type TraceEvent = { t: number; k: string; d: Record<string, unknown> };
@@ -53,6 +55,7 @@ type Run = {
   pendingSlot: string | null;
   nudges: number;
   prods: number;
+  logged: number; // answers the engine has taken so far
   // one instruction at a time: she must finish one before we send the next
   speechPending: boolean;
   queued: string | null;
@@ -76,6 +79,10 @@ export function useGame() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
   const run = useRef<Run | null>(null);
+  const selfRef = useRef<HTMLVideoElement>(null);
+  const fx = useRef<Fx>(newFx());
+  const audio = useRef<{ ctx: AudioContext | null; avatar: Meter | null; user: Meter | null }>({ ctx: null, avatar: null, user: null });
+  const [cameraOn, setCameraOn] = useState(false);
 
   const [phase, setPhase] = useState<Phase>("idle");
   const [card, setCard] = useState<Card | null>(null);
@@ -92,6 +99,29 @@ export function useGame() {
   const [hedgeTerms, setHedgeTerms] = useState<string[]>([]);
   const [heard, setHeard] = useState<Pin[]>([]);
   const [liveText, setLiveText] = useState("");
+
+  /** Hook the live visuals to the call: your own camera on the monitor, and a meter on each voice. */
+  const wireMedia = useCallback((r: Run) => {
+    const user = r.conv.user;
+    setCameraOn(Boolean(user.isVideoEnabled));
+    if (selfRef.current && user.videoTrack) user.videoTrack.attach(selfRef.current);
+    const a = audio.current;
+    a.ctx ??= audioContext();
+    if (!a.ctx) return;
+    if (a.ctx.state === "suspended") void a.ctx.resume().catch(() => undefined);
+    if (!a.avatar) {
+      a.avatar = makeMeter(a.ctx, r.conv.avatar.audioTrack?.mediaStreamTrack);
+      if (a.avatar) fx.current.avatar = a.avatar.level;
+    }
+    if (!a.user) {
+      a.user = makeMeter(a.ctx, user.audioTrack?.mediaStreamTrack);
+      if (a.user) fx.current.user = a.user.level;
+    }
+  }, []);
+  const attachSelf = useCallback(() => {
+    const r = run.current;
+    if (r && selfRef.current && r.conv.user.videoTrack) r.conv.user.videoTrack.attach(selfRef.current);
+  }, []);
 
   const isCurrent = (r: Run) => run.current === r;
   const clearTimer = (r: Run, name: string) => {
@@ -158,6 +188,12 @@ export function useGame() {
   const teardown = useCallback(async () => {
     const r = run.current;
     run.current = null;
+    const a = audio.current;
+    a.avatar?.close();
+    a.user?.close();
+    void a.ctx?.close().catch(() => undefined);
+    audio.current = { ctx: null, avatar: null, user: null };
+    fx.current = newFx();
     if (!r) return;
     trace(r, "teardown");
     flushTrace(r);
@@ -320,7 +356,7 @@ export function useGame() {
       setStartedAt(Date.now());
       if (!r.cameraOn) void r.conv.append("thinking", "The guest's camera is off. You cannot see them, so do not remark on how they look.").catch(() => undefined);
       // Her own short reactions come from her, so tell her the manner for this game.
-      void r.conv.append("thinking", `Your manner in this interview is ${r.mood}. Never cheerful. Your own reactions are five words at most and never a question.`).catch(() => undefined);
+      void r.conv.append("thinking", `Your manner in this interview is ${r.mood}. Never cheerful. Act like a real cop in an interrogation: you are deciding whether this person is guilty, you suspect them, you are not impressed, and you do not let anything slide. Your own reactions are eight words at most and never a question, such as: Is that so. Careful now. Sure you did. I've heard better. Go on, I'm listening.`).catch(() => undefined);
       say(r, r.prompts.opening);
       startHearing(r);
     },
@@ -338,6 +374,19 @@ export function useGame() {
       }
       if (r.stage !== "interview") return { output: { ok: true, note: "The game is over." }, reply: false };
       if (!r.userSpoke) return { output: { error: { message: "The guest has not answered yet. Stay silent and wait." } }, reply: false };
+      // "Hello" / "Yeah" said over her opening is a greeting, not the answer to her first question.
+      if (r.logged === 0 && GREETING.test(quote)) {
+        clearTimer(r, "nudge");
+        r.userSpoke = false;
+        r.userStartedAt = null;
+        setTimer(r, "prod", PROD_AFTER_MS, () => {
+          if (r.prods < 2 && !r.avatarSpeaking && !r.speechPending && !r.userSpoke) {
+            r.prods += 1;
+            say(r, r.prompts.prod);
+          }
+        });
+        return { output: { ok: true, note: "That was only a greeting, not an answer. Say nothing and wait for the guest to answer." }, reply: false };
+      }
       try {
         let latency: number | undefined;
         if (r.avatarStoppedAt !== null && r.userStartedAt !== null && r.userStartedAt >= r.avatarStoppedAt) {
@@ -349,6 +398,8 @@ export function useGame() {
         if (!isCurrent(r)) return { output: { ok: true }, reply: false };
         clearTimer(r, "nudge");
         setBoard(res.board);
+        setHeard(res.heard);
+        r.logged += 1;
         r.nudges = 0;
         r.prods = 0;
         r.userSpoke = false;
@@ -369,12 +420,13 @@ export function useGame() {
         return { output: { error: { message: (e as Error).message || explain(e).detail } }, reply: true };
       }
     },
-    [trace, wrapUp],
+    [say, trace, wrapUp],
   );
 
   const start = useCallback(
     async (opts: { camera?: boolean } = {}) => {
       await teardown();
+      audio.current.ctx = audioContext(); // made inside the click, so the browser lets it run
       setProblem(null);
       setNotice(null);
       setEndNote(null);
@@ -427,6 +479,7 @@ export function useGame() {
         pendingSlot: game.first.slot ?? null,
         nudges: 0,
         prods: 0,
+        logged: 0,
         speechPending: false,
         queued: null,
         beatBusy: false,
@@ -447,7 +500,12 @@ export function useGame() {
         if (!isCurrent(r)) return;
         if (event.type !== "tracks-changed") trace(r, "sdk", { type: event.type, ...(("isSpeaking" in event) ? { who: event.participant, on: event.isSpeaking } : {}) });
         switch (event.type) {
+          case "camera-changed":
+          case "microphone-changed":
+            wireMedia(r);
+            break;
           case "tracks-changed":
+            wireMedia(r);
             if (videoRef.current) conv.avatar.videoTrack?.attach(videoRef.current);
             if (audioRef.current) conv.avatar.audioTrack?.attach(audioRef.current);
             break;
@@ -461,12 +519,14 @@ export function useGame() {
             if (event.participant === "avatar") {
               r.avatarSpeaking = event.isSpeaking;
               if (event.isSpeaking) {
+                fx.current.waitSince = null;
                 r.speechPending = false;
                 clearTimer(r, "speechGuard");
                 clearTimer(r, "prod");
               } else {
                 r.avatarStoppedAt = now;
                 r.userStartedAt = null;
+                if (r.stage === "interview") fx.current.waitSince = performance.now();
                 // She asked and the player is silent: prod them, impatiently.
                 if (r.stage === "interview" && r.pendingKind && !r.userSpoke && !r.queued) {
                   setTimer(r, "prod", PROD_AFTER_MS, () => {
@@ -481,6 +541,7 @@ export function useGame() {
               break;
             }
             if (event.isSpeaking) {
+              fx.current.waitSince = null;
               if (r.avatarSpeaking) r.talkovers += 1;
               if (r.avatarStoppedAt !== null && r.userStartedAt === null) r.userStartedAt = now;
               r.userSegStart = now;
@@ -497,13 +558,13 @@ export function useGame() {
             break;
           }
           case "join-slow":
-            setNotice("Still connecting. A VPN or privacy extension can block the call. Try turning it off.");
+            setNotice("Mira is taking a while to come in. A VPN or privacy extension can block the call. Try turning it off.");
             break;
           case "network-changed":
-            setNotice(event.quality === "good" ? null : event.quality === "lost" ? "Connection lost. Trying to reconnect." : "Your connection is weak, so the detective may lag.");
+            setNotice(event.quality === "good" ? null : event.quality === "lost" ? "The line has gone dead. Trying to get her back." : "The tape is cutting out. Your connection is weak, so she may lag.");
             break;
           case "mic-silent-changed":
-            setNotice(event.silent ? "Your microphone is on but silent. Check that the right one is selected." : null);
+            setNotice(event.silent ? "She can't hear you. Your microphone is on but silent, so check that the right one is selected." : null);
             break;
           case "session-ended":
             void settle(r, END_COPY[event.reason] ?? (event.message || null));
@@ -531,6 +592,7 @@ export function useGame() {
           r.allText += piece;
           r.inText += piece;
           setLiveText(r.allText.slice(-180));
+          fx.current.spikes += piece.match(TELL_WORDS)?.length ?? 0;
           return;
         }
         if (type === "session.input_transcript.delta") return;
@@ -578,7 +640,7 @@ export function useGame() {
         await teardown();
       }
     },
-    [chase, flushTrace, maybeOpen, runTool, say, settle, teardown, trace],
+    [chase, flushTrace, maybeOpen, runTool, say, settle, teardown, trace, wireMedia],
   );
 
   const cardReady = useCallback(() => {
@@ -622,6 +684,6 @@ export function useGame() {
 
   return {
     videoRef, audioRef, phase, card, cardVisible, board, result, problem, notice, speaking, endNote, startedAt,
-    exhibit, tells, hedgeTerms, heard, liveText, start, hangUp, reset, cardReady,
+    exhibit, tells, hedgeTerms, heard, liveText, selfRef, fx, cameraOn, attachSelf, start, hangUp, reset, cardReady,
   };
 }

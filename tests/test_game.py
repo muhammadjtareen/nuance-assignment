@@ -1,6 +1,6 @@
 from backend.game import (
     BUDGET_S, CORE_ORDER, GRACE_S, FACTS, MAX_BEATS, PASS_SCORE, REPEAT_ASK, REPEAT_NOTE, SLOW_MS, Case, Game, GameError,
-    generate_case, length_of_stay, minutes, claim_polarity, TRAP_TAILS,
+    INCIDENT_TIMES, generate_case, length_of_stay, minutes, claim_polarity, TRAP_TAILS,
 )
 from backend.hear import KEYWORDS
 
@@ -50,7 +50,12 @@ class Player:
                 self.say(slot, wrong_value(self.game.case, slot) if slot in self.wrong else None)
                 self.game.turn(self.text, self.latency)
             else:
-                self.game.log_answer(beat.slot, answers.get(beat.kind, "matches"), "player words", self.latency)
+                want = answers.get(beat.kind, "matches")
+                quote = "player words"
+                if beat.kind == "trap":  # a true claim is answered with yes, a false one with no
+                    agree = beat.claim_true == (want == "matches")
+                    quote = "yes, that is right" if agree else "no, that is not right"
+                self.game.log_answer(beat.slot, want, quote, self.latency)
         return beats
 
 
@@ -68,7 +73,7 @@ def test_case_is_deterministic_and_varied():
 
 def test_card_has_eight_facts_and_an_incident_time():
     card = generate_case(3).card()
-    assert len(card["facts"]) == 8 and card["incident_time"] in ("8:30 PM", "9:00 PM", "9:30 PM")
+    assert len(card["facts"]) == 8 and card["incident_time"] in INCIDENT_TIMES
 
 
 def test_timeline_is_always_sensible():
@@ -153,12 +158,12 @@ def test_things_volunteered_early_are_not_asked_again():
     assert {e.slot for e in game.entries if e.kind == "ask"} >= {"where", "with_whom", "food"}
 
 
-def test_false_claims_target_things_the_player_got_right_and_are_false():
+def test_claims_target_things_the_player_got_right_and_are_true_or_false_as_flagged():
     for seed in range(40):
         game = Game.new(seed, T0)
         for b in Player(game, wrong={"where"}).play():
             if b.kind == "trap":
-                assert game.case.facts[b.slot] not in b.exhibit["text"]
+                assert (game.case.facts[b.slot] in b.exhibit["text"]) == b.claim_true
                 assert any(e.slot == b.slot and e.verdict == "matches" for e in game.entries if e.kind == "ask")
 
 
@@ -191,7 +196,7 @@ def test_no_question_is_asked_twice_and_the_game_is_capped():
 
 def test_a_full_clean_game_covers_the_evening_with_pressure_in_between():
     kinds = [b.kind for b in Player(Game.new(1, T0)).play()]
-    assert kinds.count("ask") == 8 and kinds.count("trap") == 2 and kinds.count("derive") == 2
+    assert kinds.count("ask") == 6 and kinds.count("trap") == 2 and kinds.count("derive") == 2
     assert kinds[:2] == ["ask", "ask"] and "trap" in kinds[2:4]  # pressure starts early, not at the end
 
 
@@ -493,8 +498,9 @@ def test_different_games_use_different_words_moods_and_story_order():
 def test_the_story_order_is_always_believable():
     for seed in range(60):
         order = Game.new(seed, T0).order
-        assert order[:2] == ["arrived_at", "where"] and order.index("left_at") < order.index("transport")
-        assert sorted(order) == sorted(CORE_ORDER)  # nothing lost, nothing added
+        assert order[:2] == ["arrived_at", "where"]
+        assert set(order) <= set(CORE_ORDER) and len(order) == len(set(order)) and len(order) >= 5  # a varied subset, nothing added
+        assert "transport" not in order or order.index("left_at") < order.index("transport")
 
 
 def test_every_phrasing_of_every_question_is_a_real_question():

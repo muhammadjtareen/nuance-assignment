@@ -113,7 +113,7 @@ def test_a_full_game_run_entirely_through_her_reports_ends_in_a_verdict():
     gid, body = new_game()
     beat, said = body["first"], "I got there. It was fine."
     for _ in range(20):
-        out = report(gid, beat["slot"]).json()
+        out = report(gid, beat["slot"], quote="yes, that is right" if beat.get("claim_true") else "no, that is not right" if beat["kind"] == "trap" else "fair enough").json()
         beat = out["beat"]
         if beat["kind"] == "wrap":
             assert out["next"] is None

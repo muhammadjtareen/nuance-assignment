@@ -1,8 +1,10 @@
-import { Component, Suspense, lazy, useEffect, useState, type ReactNode } from "react";
+import { Component, Suspense, lazy, useEffect, useRef, useState, type ReactNode } from "react";
 import { CARD_MS, useGame } from "./useGame";
 import type { Card, Entry, Exhibit, Problem, Result, Scorecard, Tells } from "./api";
 import { Timeline } from "./Timeline";
 import { Sketch } from "./Sketch";
+import { Gauge, Polygraph, Slam, SuspectFeed, Waveform } from "./Visuals";
+import { suspicion } from "./fx";
 
 // tldraw is large, so it loads only when the interview starts, and any failure falls back to the SVG map.
 const Whiteboard = lazy(() => import("./Whiteboard"));
@@ -36,6 +38,7 @@ function clock(seconds: number) {
 function labelFor(slot: string, card: Card | null) {
   if (slot === "derived:at_incident") return `where you were at ${card?.incident_time ?? "the time it happened"}`;
   if (slot === "derived:duration") return "how long you stayed";
+  if (slot === "probe") return "how you are speaking";
   return card?.facts.find((f) => f.id === slot)?.label ?? slot;
 }
 
@@ -153,9 +156,17 @@ function Verdict({ result, note, onAgain }: { result: Result | null; note: strin
         <span>{cleared ? "Cleared" : "Charged"}</span>
         <b>{result.score}</b>
       </div>
+      {result.charge && <p className="charge">{cleared ? "Case dropped: " : "Charged with "}{result.charge}</p>}
+      {result.rank && <p className="rank">Your title: <b>{result.rank}</b></p>}
       <p className="verdict-line">{result.statement}</p>
       {result.summary && <p className="verdict-summary">{result.summary}</p>}
       <ScorecardPanel card={result.scorecard} />
+      {(result.moments?.best || result.moments?.worst) && (
+        <div className="moments">
+          {result.moments.best && <p><b>Your best moment</b> · {result.moments.best.label}: <q>{result.moments.best.quote}</q></p>}
+          {result.moments.worst && <p><b>Your worst moment</b> · {result.moments.worst.label}: <q>{result.moments.worst.quote}</q></p>}
+        </div>
+      )}
       {result.revisions.length > 0 && (
         <ul className="changes">
           {result.revisions.map((r) => <li key={r.label}><b>{r.label}:</b> {r.versions.join(" → ")}</li>)}
@@ -207,6 +218,7 @@ function Table({ recording }: { recording: boolean }) {
 export function App() {
   const g = useGame();
   const [commit, setCommit] = useState<string>("");
+  const seated = g.phase === "interview" || g.phase === "verdict";
   const inRoom = g.phase === "briefing" || g.phase === "interview" || g.phase === "verdict";
   const now = useNow(g.phase === "interview");
   useEffect(() => {
@@ -215,6 +227,58 @@ export function App() {
   useEffect(() => {
     fetch("/api/version").then((r) => r.json()).then((d) => setCommit(String(d.commit ?? ""))).catch(() => undefined);
   }, []);
+
+  const roomRef = useRef<HTMLDivElement>(null);
+  const [slam, setSlam] = useState<{ id: number; tone: "ok" | "bad" | "meh"; text: string }>({ id: 0, tone: "meh", text: "" });
+  const seen = useRef(0);
+  const nEntries = g.board?.entries.length ?? 0;
+  useEffect(() => {
+    if (g.phase === "idle") seen.current = 0;
+    if (nEntries > seen.current && g.board) {
+      const e = g.board.entries[nEntries - 1];
+      if (e.kind !== "ask" || e.verdict !== "matches") {
+        const s = VERDICT_STAMP[e.verdict];
+        const text = e.kind === "trap" ? (e.claim_true ? "She was telling the truth" : "She was bluffing") : s.text;
+        setSlam((p) => ({ id: p.id + 1, tone: s.tone as "ok" | "bad" | "meh", text }));
+      }
+    }
+    seen.current = nEntries;
+  }, [nEntries, g.board, g.phase]);
+  useEffect(() => {
+    if (g.phase !== "interview" && g.phase !== "verdict") return;
+    g.attachSelf();
+  }, [g.phase, g.attachSelf]);
+  // The lamp breathes with her voice and sinks when she is waiting on you.
+  useEffect(() => {
+    let raf = 0;
+    const loop = () => {
+      raf = requestAnimationFrame(loop);
+      const el = roomRef.current;
+      if (!el) return;
+      const w = g.fx.current.waitSince;
+      const hush = w !== null && g.phase === "interview" && performance.now() - w > 3000 ? 1 : 0;
+      el.style.setProperty("--voice", g.fx.current.avatar().toFixed(2));
+      el.style.setProperty("--hush", String(hush));
+    };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, [g.fx, g.phase]);
+
+  const [rapid, setRapid] = useState<{ slot: string; key: number } | null>(null);
+  const spoke = useRef<string | null>(null);
+  const pendingSlot = g.board?.pending?.rapid ? g.board.pending.slot : null;
+  useEffect(() => {
+    if (!pendingSlot) {
+      setRapid(null);
+      spoke.current = null;
+      return;
+    }
+    if (g.speaking === "avatar") spoke.current = pendingSlot;
+    else if (spoke.current === pendingSlot && g.speaking === null) {
+      spoke.current = null;
+      setRapid({ slot: pendingSlot, key: Date.now() });
+    }
+  }, [pendingSlot, g.speaking]);
 
   const elapsed = g.startedAt ? Math.floor((now - g.startedAt) / 1000) : 0;
   const pending = g.board?.pending ?? null;
@@ -228,7 +292,7 @@ export function App() {
     g.phase === "verdict" ? "Passing sentence" : "";
 
   return (
-    <div className={`room ${g.exhibit ? "room--tense" : ""}`}>
+    <div ref={roomRef} className={`room ${g.exhibit ? "room--tense" : ""} ${g.result?.outcome ? `room--${g.result.outcome}` : ""}`}>
       <div className="ceiling" aria-hidden="true">
         <div className="fixture" />
         <div className="cone" />
@@ -242,7 +306,11 @@ export function App() {
         </div>
         <div className="plaque__right">
           {inRoom && <span className="rec"><i className={g.phase === "interview" ? "on" : ""} />REC</span>}
-          {g.phase === "interview" && <span className="clock" aria-label="Elapsed time">{clock(elapsed)}</span>}
+          {g.phase === "interview" && (
+            <span className={`clock ${elapsed >= 240 ? "clock--low" : ""}`} aria-label={elapsed <= 300 ? "Time left in custody" : "Overtime"}>
+              <small>{elapsed <= 300 ? "Custody clock" : "Overtime"}</small> {elapsed <= 300 ? clock(300 - elapsed) : `+${clock(elapsed - 300)}`}
+            </span>
+          )}
           {(g.phase === "interview" || g.phase === "briefing") && <button className="btn btn--quiet" onClick={() => void g.hangUp()}>Walk out</button>}
         </div>
       </header>
@@ -250,15 +318,26 @@ export function App() {
       <main className="scene">
         <section className="mirror" aria-label="Detective Mira behind the glass">
           <div className="mirror__frame">
-            <video ref={g.videoRef} autoPlay playsInline className={inRoom ? "on" : ""} />
+            <video ref={g.videoRef} autoPlay playsInline className={seated ? "on" : ""} />
             <audio ref={g.audioRef} autoPlay />
             <div className="mirror__glare" aria-hidden="true" />
-            {!inRoom && (
-              <div className="mirror__empty"><span>The glass is dark.</span><small>Someone is on the other side.</small></div>
+            {seated && <div className="mirror__voice"><Waveform read={() => g.fx.current.avatar()} color="#f3d58b" label="Detective Mira's voice" /></div>}
+            <Slam id={slam.id} tone={slam.tone} text={slam.text} />
+            {!seated && (
+              <div className="mirror__empty"><span>The glass is dark.</span><small>{g.phase === "briefing" ? "Detective Mira is on her way in. Learn your evening." : "Someone is on the other side."}</small></div>
             )}
             {g.notice && <div className="mirror__notice" role="status">{g.notice}</div>}
           </div>
           <div className="plate"><span>Det. Mira</span><small>{status || "AI character"}</small></div>
+          {inRoom && (
+            <div className="monitors">
+              <SuspectFeed videoRef={g.selfRef} cameraOn={g.cameraOn} />
+              <div className="monitors__right">
+                <Polygraph fxRef={g.fx} active={g.phase === "interview"} />
+                <div className="yourvoice"><span>Your voice</span><Waveform read={() => g.fx.current.user()} color="#9ad7ff" label="Your microphone level" /></div>
+              </div>
+            </div>
+          )}
           {g.phase === "interview" && g.liveText && <p className="wire" aria-label="What the microphone is picking up">▸ {g.liveText}</p>}
         </section>
 
@@ -296,6 +375,10 @@ export function App() {
 
           {g.phase === "interview" && g.card && (
             <div className="board">
+              <Gauge value={suspicion(entries, 0)} />
+              {rapid && pendingSlot === rapid.slot && g.speaking !== "user" && (
+                <div className="rapid" key={rapid.key} role="timer" aria-label="Rapid fire: answer within four seconds"><b>Rapid fire</b><div><i /></div></div>
+              )}
               <Fallback fallback={<Sketch card={g.card} pins={g.heard} statement={asked} />}>
                 <Suspense fallback={<Sketch card={g.card} pins={g.heard} statement={asked} />}>
                   <Whiteboard card={g.card} pins={g.heard} statement={asked} answered={hard} exhibit={g.exhibit} exhibitSlot={pending?.slot ?? null} />
@@ -313,7 +396,7 @@ export function App() {
               <div className="cards">
                 {[...entries].reverse().map((e, i) => (
                   <div className="tag" key={`${e.slot}-${i}`}>
-                    <div className="tag__row"><span className="tag__label">{e.label}</span><Stamp verdict={e.verdict} /></div>
+                    <div className="tag__row"><span className="tag__label">{e.label}</span><Stamp verdict={e.verdict} />{e.kind === "trap" && <span className="chip">{e.claim_true ? "true claim" : "bluff"}</span>}</div>
                     {e.shown && <small className="shown">Shown: {e.shown}</small>}
                     <q>{e.quote}</q>
                   </div>

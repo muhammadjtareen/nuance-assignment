@@ -24,10 +24,10 @@ import random
 import re
 from dataclasses import dataclass, field
 
-from .tells import HEDGE_LIMIT
+from .tells import HEDGE_LIMIT, count_fillers, count_hedges
 
 BUDGET_S = 270  # stop asking after 4:30 so the verdict fits inside five minutes
-MAX_BEATS = 12
+MAX_BEATS = 13
 GRACE_S = 25  # an open question may run this long past the budget before we wrap
 SLOW_MS = 4000  # an answer that starts later than this counts as a hesitation
 PASS_SCORE = 85  # below this, the player is charged
@@ -38,8 +38,40 @@ INCIDENTS = [
     ("freezer", "The Unplugged Freezer", "the freezer at the village fête was unplugged and the ice cream melted"),
     ("trophy", "The Chess Club Trophy", "the chess club's plastic trophy went missing before the final"),
     ("stapler", "The Stapler Mystery", "the red stapler disappeared from the office break room"),
+    ("pie", "The Vanishing Pie", "a cooling apple pie vanished from the bakery windowsill"),
+    ("karaoke", "The Karaoke Microphone", "the karaoke microphone went missing in the middle of the pub quiz night"),
+    ("duck", "The Mascot Mix-up", "the school football team's giant duck costume disappeared before the big game"),
+    ("pumpkin", "The Champion Pumpkin", "the prize-winning pumpkin vanished from the county fair"),
+    ("disco", "The Disco Ball Incident", "the disco ball went missing from the roller rink on retro night"),
+    ("kite", "The Kite Festival Caper", "the record-breaking dragon kite disappeared from the festival tent"),
+    ("slippers", "The Golden Slippers", "the golden slippers vanished from the amateur dance contest"),
 ]
-INCIDENT_TIMES = ["8:30 PM", "9:00 PM", "9:30 PM"]
+INCIDENT_TIMES = ["8:15 PM", "8:30 PM", "9:00 PM", "9:30 PM", "9:45 PM"]
+# She also talks about HOW the guest is speaking (never their body or feelings). One line per kind of tell.
+PROBES = {
+    "stumble": ["You keep stumbling over your words. Any reason for that?", "You are tripping over your own words. Why is that?", "Why are you struggling to get your words out?"],
+    "slow": ["You took a long time to answer that. Any reason?", "That was a very long pause. What were you thinking about?", "Why did you need so long to answer that?"],
+}
+CHARGES = {
+    "cupcake": "the unlawful removal of one cupcake", "gnome": "the abduction of one garden gnome", "freezer": "the criminal unplugging of a freezer",
+    "trophy": "tampering with a plastic trophy", "stapler": "the disappearance of one red stapler", "pie": "the vanishing of one apple pie",
+    "karaoke": "the unauthorised removal of a karaoke microphone", "duck": "the abduction of a giant duck costume", "pumpkin": "the disappearance of a champion pumpkin",
+    "disco": "the removal of one disco ball", "kite": "the disappearance of a record-breaking kite", "slippers": "the theft of one pair of golden slippers",
+}
+RAPID_FROM, RAPID_TO = 2, 5  # asks number 3 to 5 are the rapid-fire round
+CLAIM_CHANCE = 0.4  # how often the detective puts a TRUE claim to you (so "no" to everything is not a strategy)
+
+# Other ways the file can word a claim about a slot: (kind of exhibit, template). The first is FACTS[slot][3].
+ALT_CLAIMS = {
+    "where": [("Security camera", "A security camera places you at {v} around eight o'clock."), ("Text message", "A friend's message says you were at {v} at eight.")],
+    "with_whom": [("Witness statement", "A neighbour saw you that evening with {v}."), ("Photo", "A photo from the night shows you next to {v}.")],
+    "food": [("Photo", "A photo from the night shows {v} in front of you."), ("Witness statement", "A witness remembers you with {v}.")],
+    "arrived_at": [("Security camera", "The door camera caught you walking in at {v}."), ("Witness statement", "A witness says you came in at {v}.")],
+    "left_at": [("Security camera", "The door camera caught you leaving at {v}."), ("Witness statement", "A witness says you walked out at {v}.")],
+    "transport": [("Witness statement", "A witness saw you leave on {v}."), ("Security camera", "The street camera shows you leaving by {v}.")],
+    "clothing": [("Security camera", "The camera footage shows you in {v}."), ("Photo", "A photo from the night shows you in {v}.")],
+    "drank": [("Witness statement", "A witness saw you with {v}."), ("Photo", "A photo from the night shows {v} at your table.")],
+}
 
 # slot -> label, values, how the card states it, how an exhibit claims a value
 FACTS = {
@@ -91,9 +123,9 @@ QUESTIONS = {
     "transport": ["How did you get home?", "How did you travel home?", "What did you take home?"],
     "clothing": ["What were you wearing?", "What did you have on?", "Describe what you wore."],
 }
-CONFRONT_TAILS = ["Explain that.", "Care to explain?", "How do you account for that?"]
-TRAP_TAILS = ["Is that right?", "Does that sound right to you?", "Is that true?"]  # all worded so that "no" means "I reject it"
-MOODS = ["clipped and impatient", "quietly menacing", "sarcastic and bored", "weary and disappointed"]
+CONFRONT_TAILS = ["Explain that.", "Care to explain?", "How do you account for that?", "Walk me through that.", "That is not what you told me. Explain."]
+TRAP_TAILS = ["Is that right?", "Does that sound right to you?", "Is that true?", "Think carefully. Is that right?"]  # all worded so that "no" means "I reject it"
+MOODS = ["clipped, impatient and hard to impress", "quietly menacing, like a cop who already suspects you", "sarcastic and bored, like a cop who has heard it all", "weary, disappointed and relentless"]
 
 REPEAT_ASK = "They did not give a usable answer. Press them once more on the same point, in different words, in one blunt sentence."
 
@@ -205,6 +237,8 @@ class Beat:
     exhibit: dict | None = None  # {"kind": "Venue log", "text": "..."} shown on screen and spoken
     repeat: bool = False
     say: str = ""  # the exact words she speaks for this move (after a few words of reaction)
+    claim_true: bool = False  # a trap whose claim is TRUE: agreeing is right
+    rapid: bool = False  # part of the rapid-fire round: the page shows a short countdown
 
     def to_dict(self) -> dict:
         return {k: v for k, v in self.__dict__.items() if v not in (None, "", False)}
@@ -221,6 +255,7 @@ class Entry:
     shown: str | None = None  # the exhibit text the player was shown, if any
     value: str | None = None  # what the player claimed, normalised (e.g. "9:15 PM"), for the timeline
     volunteered: bool = False  # said before being asked (counts toward "detail")
+    claim_true: bool = False  # a trap where the claim was true
 
 
 @dataclass
@@ -237,9 +272,13 @@ class Game:
     _asked: dict = field(default_factory=dict)
     _confronted: set = field(default_factory=set)
     _trapped: set = field(default_factory=set)
+    _probed: set = field(default_factory=set)
+    _last_probe: int = -9
     _derived: set = field(default_factory=set)
     _since_pressure: int = 0
     _unclear_tries: int = 0
+    _locked: dict = field(default_factory=dict)  # slot -> the pin read from the persona's quote (clean text beats noisy speech-to-text)
+    _hist: dict = field(default_factory=dict)  # slot -> versions given, as read from her quotes
     _seen: dict = field(default_factory=dict)  # slot -> every distinct version they have given, in order
     _revised: set = field(default_factory=set)
 
@@ -263,9 +302,10 @@ class Game:
     def order(self) -> list[str]:
         """The evening in a believable order, with the middle shuffled per game."""
         rng = random.Random(f"{self.case.seed}:order")
-        middle = ["with_whom", "food", "drank"]
-        rng.shuffle(middle)
-        return ["arrived_at", "where", *middle, "left_at", "transport", "clothing"]
+        extras = ["with_whom", "food", "drank", "transport", "clothing"]
+        rng.shuffle(extras)
+        kept = extras[:3]  # she never asks about everything on the card, so you can't just rehearse the order
+        return ["arrived_at", "where", *[k for k in kept if k != "transport"], "left_at", *([k for k in kept if k == "transport"])]
 
     def _label(self, slot: str) -> str:
         if slot.startswith("derived:"):
@@ -281,13 +321,32 @@ class Game:
 
         parsed = hear.parse(text[:8000], self.case)
         for slot, pin in parsed.items():
+            if slot in self._locked:
+                continue
             seen = self._seen.setdefault(slot, [])
             for v in [*pin["previous"], pin["value"]]:
                 if not any(_same(v, o) for o in seen):
                     seen.append(v)
             pin["previous"] = [v for v in seen if not _same(v, pin["value"])]
+        for slot, pin in self._locked.items():
+            parsed[slot] = dict(pin)  # speech-to-text garbles numbers ("seven fifty" -> "1050"); her quote does not
         self.heard = parsed
         return list(self.heard.values())
+
+    def _lock_from_quote(self, slot: str, quote: str) -> None:
+        """What she reports the guest said is the cleanest reading we get, so the board shows that."""
+        if claim_polarity(quote) == "reject":
+            return
+        from . import hear
+
+        for sl, pin in hear.parse_for(quote, self.case, slot).items():
+            hist = self._hist.setdefault(sl, [])
+            for v in [*pin["previous"], pin["value"]]:
+                hist[:] = [o for o in hist if not _same(v, o)] + [v]
+            pin["previous"] = [v for v in hist if not _same(v, pin["value"])]
+            self._locked[sl] = pin
+            self.heard[sl] = dict(pin)
+            self._seen[sl] = list(hist)
 
     def revisions(self) -> list[dict]:
         """Details they have changed their story on: every earlier version, then the current one."""
@@ -315,6 +374,9 @@ class Game:
             raise GameError("game_over", "The game is already over.")
         self.hear(text)
         beat = self._pending
+        if beat is not None and beat.kind == "probe":
+            self._pending = None
+            return {"resolved": True, "final": True}
         if beat is None or beat.kind != "ask":
             return {"resolved": False, "final": False, "waiting": beat is not None}
         pin = self.heard.get(beat.slot)
@@ -332,7 +394,39 @@ class Game:
 
     # -- choosing what the detective does next --------------------------------------------
     def _exhibit(self, slot: str, value: str) -> dict:
-        return {"kind": EXHIBIT[slot], "text": FACTS[slot][3].format(v=value)}
+        options = [(EXHIBIT[slot], FACTS[slot][3]), *ALT_CLAIMS.get(slot, [])]
+        kind, template = self._pick(f"exhibit:{slot}:{value}", options)
+        return {"kind": kind, "text": template.format(v=value)}
+
+    def _claim(self, slot: str, rng: random.Random) -> tuple[dict, bool]:
+        """A claim for the detective to lean on: usually false, sometimes true (the guest has to tell which)."""
+        truth = self.case.facts[slot]
+        is_true = rng.random() < CLAIM_CHANCE
+        value = truth if is_true else rng.choice([v for v in FACTS[slot][1] if v != truth])
+        return self._exhibit(slot, value), is_true
+
+    @staticmethod
+    def _shaky(e: "Entry") -> float:
+        """How shaky an answer sounded: a slow start and hedges (0 = it sounded solid)."""
+        return max(0.0, ((e.latency_ms or 0) - 2500) / 1000) + 2 * (sum(count_hedges(e.quote).values()) + count_fillers(e.quote))
+
+    def _probe(self) -> Beat | None:
+        if len(self._probed) >= 2 or self._issued - self._last_probe < 3 or not self.entries:
+            return None
+        e = self.entries[-1]
+        if e.kind not in ("ask", "derive") or e.volunteered:
+            return None
+        kind = None
+        if "slow" not in self._probed and (e.latency_ms or 0) > SLOW_MS:
+            kind = "slow"
+        elif "stumble" not in self._probed and sum(count_hedges(e.quote).values()) + count_fillers(e.quote) >= 2:
+            kind = "stumble"
+        if kind is None:
+            return None
+        self._probed.add(kind)
+        self._last_probe = self._issued
+        return Beat("probe", "probe", "Remark, in one blunt sentence, on how they are speaking, and ask why.", expected="",
+                    say=self._pick(f"probe:{kind}", PROBES[kind]))
 
     def _choose(self) -> Beat | None:
         done = self._resolved()
@@ -356,17 +450,27 @@ class Game:
                 return Beat("confront", slot, f"Show them the record about {FACTS[slot][0]}, which contradicts what they said. Then ask them to explain.",
                             expected=truth, exhibit=exhibit, say=f"{exhibit['kind']}: {exhibit['text']} {self._pick('confront:' + slot, CONFRONT_TAILS)}")
 
+        # 1c. She calls out how they are speaking when they stumble or stall (unscored, and never about their body).
+        probe = self._probe()
+        if probe:
+            return probe
+
         # 2. Every few questions, lean on something they got right (do they cave?).
         if self._since_pressure >= 2 and len(self._trapped) < 2:
             options = [s for s, e in done.items() if e.verdict == "matches" and s not in self._trapped]
             if options:
-                slot = rng.choice(options)
+                # Her hunch: she leans on the answer that sounded the weakest (slow or hedged), and says so.
+                weak = {s: self._shaky(done[s]) for s in options}
+                slot, score = max(weak.items(), key=lambda kv: kv[1])
+                hunch = score > 0 and not self._trapped
+                if not hunch:
+                    slot = rng.choice(options)
                 self._trapped.add(slot)
                 truth = self.case.facts[slot]
-                false_value = rng.choice([v for v in FACTS[slot][1] if v != truth])
-                exhibit = self._exhibit(slot, false_value)
+                exhibit, is_true = self._claim(slot, rng)
+                lead = f"Something about {FACTS[slot][0]} bothers me. " if hunch else ""
                 return Beat("trap", slot, "Put this claim to the guest as something on your file and ask if it is right.",
-                            expected=truth, exhibit=exhibit, say=f"{exhibit['text']} {self._pick('trap:' + slot, TRAP_TAILS)}")
+                            expected=truth, exhibit=exhibit, claim_true=is_true, say=f"{lead}{exhibit['text']} {self._pick('trap:' + slot, TRAP_TAILS)}")
 
         # 3. Reasoning built from their own times and places.
         if "at_incident" not in self._derived and {"where", "left_at"} <= set(done):
@@ -378,7 +482,9 @@ class Game:
         # 4. Walk the evening in order.
         for slot in self.order:
             if slot not in done:
-                return Beat("ask", slot, f"Ask the guest {FACTS[slot][0]}.", expected=self.case.facts[slot], say=self.ask_words(slot))
+                rapid = RAPID_FROM <= len(done) < RAPID_TO
+                lead = ("Rapid fire. Short answers only. " if len(done) == RAPID_FROM else "Quick. ") if rapid else ""
+                return Beat("ask", slot, f"Ask the guest {FACTS[slot][0]}.", expected=self.case.facts[slot], say=lead + self.ask_words(slot), rapid=rapid)
 
         # 5. Wind down with the second reasoning question and any false claim left.
         if "duration" not in self._derived and {"arrived_at", "left_at"} <= set(done):
@@ -392,10 +498,9 @@ class Game:
                 slot = rng.choice(options)
                 self._trapped.add(slot)
                 truth = self.case.facts[slot]
-                false_value = rng.choice([v for v in FACTS[slot][1] if v != truth])
-                exhibit = self._exhibit(slot, false_value)
+                exhibit, is_true = self._claim(slot, rng)
                 return Beat("trap", slot, "Put this claim to the guest as something on your file and ask if it is right.",
-                            expected=truth, exhibit=exhibit, say=f"{exhibit['text']} {self._pick('trap:' + slot, TRAP_TAILS)}")
+                            expected=truth, exhibit=exhibit, claim_true=is_true, say=f"{exhibit['text']} {self._pick('trap:' + slot, TRAP_TAILS)}")
         return None
 
     def next_beat(self, now: float) -> Beat:
@@ -442,10 +547,16 @@ class Game:
         quote = quote.strip()[:300]
         if not quote:
             raise GameError("no_quote", "Include the guest's own words as the quote.")
+        if beat.kind == "probe":  # just a remark about how they speak: any reply closes it, nothing is scored
+            self._pending = None
+            self._unclear_tries = 0
+            return None
         verdict = self._cross_check(beat, verdict, quote)
         if beat.kind == "trap":
             polarity = claim_polarity(quote)
-            if polarity == "reject":
+            if beat.claim_true:  # the claim was TRUE: agreeing is right, denying is the mistake
+                verdict = "matches" if polarity == "agree" else "contradicts" if polarity == "reject" else "unclear"
+            elif polarity == "reject":
                 verdict = "matches"  # they refused the false claim, whatever the model said
             elif polarity == "agree":
                 verdict = "contradicts"
@@ -457,8 +568,9 @@ class Game:
         value = (self.heard.get(slot) or {}).get("value")
         if value is None and verdict == "matches" and slot in self.case.facts:
             value = self.case.facts[slot]  # they said the true value
-        entry = Entry(slot, beat.kind, verdict, quote, self._label(slot), latency_ms, beat.exhibit["text"] if beat.exhibit else None, value)
+        entry = Entry(slot, beat.kind, verdict, quote, self._label(slot), latency_ms, beat.exhibit["text"] if beat.exhibit else None, value, claim_true=beat.claim_true)
         self.entries.append(entry)
+        self._lock_from_quote(slot, quote)
         self._pending = None
         self._unclear_tries = 0
         return entry
@@ -496,7 +608,7 @@ class Game:
             "phase": self.phase,
             "elapsed": int(now - self.started_at),
             "finished": self.finished,
-            "pending": None if pending is None else {"slot": pending.slot, "kind": pending.kind, "exhibit": pending.exhibit},
+            "pending": None if pending is None else {"slot": pending.slot, "kind": pending.kind, "exhibit": pending.exhibit, "rapid": pending.rapid},
             "entries": [e.__dict__ for e in self.entries],
         }
 
@@ -545,7 +657,7 @@ class Game:
         reasons = [f'you changed your story about {FACTS[sl][0]}, from "{self._seen[sl][0]}" to "{self._seen[sl][-1]}"' for sl in revised]
         reasons += [f'you said "{said(e)}" about {e.label}, and the record says otherwise' for e in asked if e.verdict == "contradicts" and e.slot not in recovered]
         reasons += [f'shown the record about {e.label}, you stuck to "{e.quote}"' for e in self.entries if e.kind in ("confront", "revision") and e.verdict == "contradicts"]
-        reasons += [f"you agreed with a false claim about {e.label}" for e in self.entries if e.kind == "trap" and e.verdict == "contradicts"]
+        reasons += [(f"you denied something true about {e.label}" if e.claim_true else f"you agreed with a false claim about {e.label}") for e in self.entries if e.kind == "trap" and e.verdict == "contradicts"]
         if self.tells and self.tells["hedges"] >= 3:
             reasons.append(f"you hedged {self.tells['hedges']} times")
         reasons += [f"you took {e.latency_ms / 1000:.1f} seconds to start answering {e.label}" for e in sorted(timed, key=lambda e: -(e.latency_ms or 0)) if (e.latency_ms or 0) > SLOW_MS]
@@ -575,6 +687,9 @@ class Game:
             "statement": statement,
             "summary": summary,
             "scorecard": card,
+            "rank": self._rank(outcome, total, card),
+            "charge": CHARGES.get(self.case.incident_id),
+            "moments": self._moments(),
             "highlights": highlights[:4],
             "revisions": [{"label": FACTS[sl][0], "versions": self._seen[sl]} for sl in revised],
             "parts": {k: {"right": round(got, 2), "of": n} for k, (_, (got, n)) in parts.items()},
@@ -582,6 +697,34 @@ class Game:
             "tells": self.tells,
             "evidence": [e.__dict__ for e in self.entries],
         }
+
+    def _moments(self) -> dict:
+        """Her best and worst moment for the player, from the record."""
+        best = next((e for e in self.entries if e.kind in ("trap", "confront", "revision") and e.verdict == "matches"), None)
+        worst = next((e for e in self.entries if e.verdict == "contradicts" and e.kind != "probe"), None)
+        fmt = lambda e: None if e is None else {"label": e.label, "quote": e.quote[:120], "kind": e.kind}  # noqa: E731
+        return {"best": fmt(best), "worst": fmt(worst)}
+
+    def _rank(self, outcome: str | None, total: int | None, card: dict) -> str | None:
+        """A one-line title for the player, from things we measured."""
+        if outcome is None or total is None:
+            return None
+        t = self.tells or {}
+        if outcome == "cleared":
+            if total >= 97:
+                return "The Perfect Alibi"
+            if (t.get("fillers", 0) + t.get("restarts", 0)) >= 6:
+                return "Cleared, but sweating"
+            return "Cool Customer"
+        if any(len(v) > 1 for v in self._seen.values()):
+            return "The Storyteller"
+        if t.get("hedges", 0) >= 6:
+            return "The Maybe Machine"
+        if (t.get("fillers", 0) + t.get("restarts", 0)) >= 8:
+            return "The Um Machine"
+        if total < 50:
+            return "Case Closed"
+        return "Person of Interest"
 
     def _scorecard(self, ratio, quick, tracked: int, revised: int, outcome: str | None = None) -> dict:
         """Four plain ratings out of 10, each built from things we measured (never from a model's opinion)."""

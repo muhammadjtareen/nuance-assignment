@@ -21,13 +21,15 @@ export type Entry = {
   latency_ms: number | null;
   shown: string | null;
   value: string | null; // what the player claimed (e.g. "9:15 PM"), for the timeline
+  claim_true?: boolean; // a trap whose claim was true
 };
 export type Pin = { slot: string; label: string; value: string; verdict: "matches" | "contradicts"; quote: string; previous?: string[] };
+export type Moment = { label: string; quote: string; kind: string };
 export type Board = {
   phase: "interview" | "done";
   elapsed: number;
   finished: boolean;
-  pending: { slot: string; kind: string; exhibit: Exhibit | null } | null;
+  pending: { slot: string; kind: string; exhibit: Exhibit | null; rapid?: boolean } | null;
   entries: Entry[];
 };
 export type Tells = {
@@ -53,6 +55,9 @@ export type Result = {
   score: number | null;
   outcome: "cleared" | "charged" | null;
   pass_score: number;
+  rank?: string | null;
+  charge?: string | null;
+  moments?: { best: Moment | null; worst: Moment | null };
   say: string;
   statement: string;
   summary: string;
@@ -115,7 +120,7 @@ export const api = {
   beat: (id: string, notes: string[]) =>
     call<{ beat: { kind: string; slot?: string; exhibit?: Exhibit }; prompt: string | null; board: Board }>(`/api/game/${id}/beat`, { notes }),
   answer: (id: string, body: { slot?: string; verdict: string; quote: string; latency_ms?: number }) =>
-    call<{ ok: boolean; board: Board; beat: { kind: string; slot?: string; exhibit?: Exhibit }; next: Record<string, unknown> | null }>(`/api/game/${id}/answer`, body),
+    call<{ ok: boolean; board: Board; beat: { kind: string; slot?: string; exhibit?: Exhibit }; next: Record<string, unknown> | null; heard: Pin[] }>(`/api/game/${id}/answer`, body),
   finish: (id: string) => call<{ result: Result; prompt: string; board: Board }>(`/api/game/${id}/finish`),
   token: async (): Promise<string> => {
     const data = await call<{ token: string }>("/api/nuance-token");
