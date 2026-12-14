@@ -32,6 +32,7 @@ export function createFaceTracker(opts: Options) {
     let faceapi: typeof import("@vladmandic/face-api");
     try {
       faceapi = await import("@vladmandic/face-api");
+      await faceapi.tf.ready();
       await Promise.all([
         faceapi.nets.tinyFaceDetector.loadFromUri("/models"),
         faceapi.nets.faceLandmark68TinyNet.loadFromUri("/models"),
@@ -42,7 +43,7 @@ export function createFaceTracker(opts: Options) {
       opts.onLive({ ready: false, present: false, smile: 0, brows: 0, tense: 0, away: 0 });
       return;
     }
-    const detector = new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.4 });
+    const detector = new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.3 });
     const base = { smile: 0, brows: 0, tense: 0, n: 0 };
     const ema = { smile: 0, brows: 0, tense: 0, away: 0 };
     // Each signal needs a few frames in a row above its bar before it counts, and re-arms once it falls back.
