@@ -74,6 +74,9 @@ type Run = {
   labels: Record<string, string>; // slot -> what it is about, for her remarks about your face
   face: ReturnType<typeof createFaceTracker> | null;
   faceComments: number;
+  offline: boolean; // the line to Nuance (or the internet) is down right now
+  openSay: string; // the question she is waiting on, so it can be asked again after a drop
+  needsReask: boolean;
   facePresent: boolean | null; // what our own face reader says right now (null = it cannot tell), so she never guesses about framing
   faceBySlot: Record<string, string[]>; // expression events measured while each question was being answered
   introDone: boolean; // she has said who she is (the flag the rest of the interview waits on)
@@ -185,6 +188,10 @@ export function useGame() {
   // ---- one instruction at a time (opening, prods, nudges, the verdict) ----------------
   const send = useCallback(
     (r: Run, instructions: string) => {
+      if (r.offline) {
+        r.needsReask = true; // nothing can be sent while the line is down: ask again when it is back
+        return;
+      }
       r.speechPending = true;
       setTimer(r, "speechGuard", SPEECH_GUARD_MS, () => {
         r.speechPending = false;
@@ -394,6 +401,7 @@ export function useGame() {
           setHolding(false);
           if (!isCurrent(r) || r.stage !== "interview") return { output: { ok: true, note: "The game is over." }, reply: false };
         }
+        r.openSay = (res.beat as { say?: string }).say ?? r.openSay;
         r.pendingRapid = Boolean((res.beat as { rapid?: boolean }).rapid);
         r.pendingKind = res.beat.kind;
         r.pendingSlot = res.beat.slot ?? null;
@@ -493,6 +501,24 @@ export function useGame() {
     [send, trace],
   );
 
+  /** The line to Nuance dropped and came back: she may have missed an answer, so she asks the open question again. */
+  const recover = useCallback(
+    (r: Run) => {
+      r.offline = false;
+      if (!isCurrent(r)) return;
+      setNotice(null);
+      trace(r, "reconnected", { reask: r.needsReask });
+      if (r.stage !== "interview" || !r.introDone || !r.openSay) return;
+      r.needsReask = false;
+      r.speechPending = false;
+      clearTimer(r, "prod");
+      window.setTimeout(() => {
+        if (isCurrent(r) && r.stage === "interview") say(r, `The line dropped for a moment and is back. Say so in a few words, then say once more, word for word: "${r.openSay}" Then stop and wait.`);
+      }, 800);
+    },
+    [say, trace],
+  );
+
   const maybeOpen = useCallback(
     (r: Run) => {
       if (!isCurrent(r) || r.stage !== "waiting" || !(r.presented && r.started && r.cardDone)) return;
@@ -588,7 +614,17 @@ export function useGame() {
         }
         // Give the listener the guest's latest words first, so the timeline can place what they claimed.
         await api.hear(r.gameId, r.allText).then((h) => isCurrent(r) && setHeard(h.heard)).catch(() => undefined);
-        const res = await api.answer(r.gameId, { verdict, quote, latency_ms: latency, face: [...new Set(r.faceBySlot[r.pendingSlot ?? ""] ?? [])].slice(0, 4) });
+        const answerBody = { verdict, quote, latency_ms: latency, face: [...new Set(r.faceBySlot[r.pendingSlot ?? ""] ?? [])].slice(0, 4) };
+        let res: Awaited<ReturnType<typeof api.answer>> | undefined;
+        for (let attempt = 0; res === undefined; attempt++) {
+          try {
+            res = await api.answer(r.gameId, answerBody);
+          } catch (e) {
+            // Only a request that never left the browser (offline) is retried: nothing reached the game, so nothing is logged twice.
+            if ((e as { code?: string }).code !== "offline" || attempt >= 3) throw e;
+            await new Promise((resolve) => window.setTimeout(resolve, 1500));
+          }
+        }
         if (!isCurrent(r)) return { output: { ok: true }, reply: false };
         clearTimer(r, "nudge");
         setBoard(res.board);
@@ -606,7 +642,8 @@ export function useGame() {
         r.pendingKind = res.beat.kind;
         r.pendingSlot = res.beat.slot ?? null;
         // What our face reader measured while they answered, for her to combine with her own view of them.
-        if (r.face && r.introDone) {
+        const lastVerdict = res.board.entries[res.board.entries.length - 1]?.verdict;
+        if (r.face && r.introDone && lastVerdict !== undefined && lastVerdict !== "matches") {
           const kinds = [...new Set(r.faceBySlot[r.pendingSlot ?? ""] ?? [])];
           const words: Record<string, string> = { smile: "smiled", brows: "raised their eyebrows", tense: "tightened their face", away: "turned their head away" };
           const reading = kinds.length ? kinds.map((k) => words[k] ?? k).join(", ") : "nothing unusual";
@@ -705,6 +742,9 @@ export function useGame() {
         labels: Object.fromEntries(game.card.facts.map((f) => [f.id, f.label])),
         face: null,
         faceComments: 0,
+        offline: false,
+        openSay: game.first.say ?? "",
+        needsReask: false,
         facePresent: null,
         faceBySlot: {},
         introDone: false,
@@ -802,9 +842,14 @@ export function useGame() {
             setNotice("Mira is taking a while to come in. A VPN or privacy extension can block the call. Try turning it off.");
             break;
           case "network-changed":
-            if (event.quality === "good" && r.reacted.lost) react(r, "back", "The line dropped for a moment and is back. Say so in one short sentence, and tell the guest to carry on where they left off.");
-            if (event.quality === "good") r.reacted.lost = 0;
-            if (event.quality === "lost") r.reacted.lost = performance.now();
+            if (event.quality === "lost") {
+              r.offline = true;
+              trace(r, "line-lost");
+              clearTimer(r, "prod");
+              clearTimer(r, "nudge"); // nothing to chase while the line is down
+            } else if (r.offline && event.quality === "good") {
+              recover(r);
+            }
             setNotice(event.quality === "good" ? null : event.quality === "lost" ? "The line has gone dead. Trying to get her back." : "The tape is cutting out. Your connection is weak, so she may lag.");
             break;
           case "mic-silent-changed":
@@ -921,7 +966,17 @@ export function useGame() {
         const { output, reply } = await runTool(r, call);
         trace(r, "tool-result", { name: call.name, output: JSON.stringify(output).slice(0, 600), reply });
         if (!isCurrent(r)) return;
-        await conv.sendToolResult(call.callId, output, { reply }).catch(() => undefined);
+        let delivered = true;
+        await conv.sendToolResult(call.callId, output, { reply }).catch(async () => {
+          delivered = false;
+          await new Promise((resolve) => window.setTimeout(resolve, 1500));
+          await conv.sendToolResult(call.callId, output, { reply }).then(() => { delivered = true; }).catch(() => undefined);
+        });
+        if (!delivered) {
+          trace(r, "tool-result-lost");
+          r.needsReask = true; // she never got her next line: ask the open question again once the line allows it
+          if (!r.offline) recover(r);
+        }
       });
 
       // The hard stop: whoever is talking, she cuts in, says she has another meeting, and goes.
@@ -948,7 +1003,7 @@ export function useGame() {
         await teardown();
       }
     },
-    [chase, flushTrace, maybeOpen, react, runTool, say, settle, teardown, trace, wireMedia, wrapUp],
+    [chase, flushTrace, maybeOpen, react, recover, runTool, say, settle, teardown, trace, wireMedia, wrapUp],
   );
 
   const cardReady = useCallback(() => {
@@ -1000,14 +1055,30 @@ export function useGame() {
       }
     };
     document.addEventListener("visibilitychange", onVisibility);
+    const onOffline = () => {
+      const r = run.current;
+      if (!r) return;
+      r.offline = true;
+      clearTimer(r, "prod");
+      clearTimer(r, "nudge");
+      setNotice("You're offline. The game will pick up where it was as soon as your connection is back.");
+    };
+    const onOnline = () => {
+      const r = run.current;
+      if (r?.offline) recover(r);
+    };
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("online", onOnline);
     const onHide = () => run.current && flushTrace(run.current);
     window.addEventListener("pagehide", onHide);
     return () => {
       window.removeEventListener("pagehide", onHide);
       document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("online", onOnline);
       void teardown();
     };
-  }, [flushTrace, react, teardown]);
+  }, [flushTrace, react, recover, teardown]);
 
   return {
     videoRef, audioRef, phase, card, cardVisible, board, result, problem, notice, speaking, endNote, startedAt,

@@ -119,7 +119,7 @@ async function call<T>(path: string, body?: unknown): Promise<T> {
 
 export const api = {
   newGame: () =>
-    call<{ game_id: string; card: Card; prompts: { opening: string; intro: string; question: string; prod: string }; first: { kind: string; slot?: string; exhibit?: Exhibit }; mood: string; hedge_terms: string[] }>("/api/game/new"),
+    call<{ game_id: string; card: Card; prompts: { opening: string; intro: string; question: string; prod: string }; first: { kind: string; slot?: string; exhibit?: Exhibit; say?: string }; mood: string; hedge_terms: string[] }>("/api/game/new"),
   turn: (id: string, text: string, latencyMs?: number) =>
     call<{ resolved: boolean; final: boolean; heard: Pin[]; board: Board }>(`/api/game/${id}/turn`, { text, latency_ms: latencyMs ?? null }),
   hear: (id: string, text: string) => call<{ heard: Pin[] }>(`/api/game/${id}/hear`, { text }),

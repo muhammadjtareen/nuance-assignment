@@ -189,13 +189,33 @@ def _played_game(face):
     return g
 
 
-def test_a_face_that_gives_you_away_is_listed_scored_lightly_and_capped():
-    clean = _played_game(lambda asked: {"events": [], "frames": 400, "present": 390}).finish()
-    leaky = _played_game(lambda asked: {"events": [{"kind": "smile", "slot": s, "ms": 900} for s in asked] + [{"kind": "away", "slot": asked[0], "ms": 3000}, {"kind": "away", "slot": asked[1], "ms": 2000}], "frames": 400, "present": 390}).finish()
-    assert leaky["face"]["smiles"] == len(leaky["face"]["tainted"]) >= 2 and leaky["face"]["away_s"] == 5
-    assert leaky["score"] < clean["score"] and clean["score"] - leaky["score"] <= 6  # light and capped
-    assert any("smiled" in h and "gave you away" in h for h in leaky["highlights"]) or leaky["outcome"] == "cleared"
-    assert leaky["scorecard"]["face"]["word"] == "tell-tale" and clean["scorecard"]["face"]["word"] == "poker-faced"
+def test_a_face_only_gives_you_away_when_the_answer_was_wrong():
+    def play(face_on_true_answers):
+        g = Game(generate_case(5), T0)
+        for n in range(14):
+            b = g.next_beat(T0)
+            if b.kind == "wrap":
+                break
+            if b.kind == "trap":
+                g.log_answer(None, "matches", "yes, that is right" if b.claim_true else "no, that is not right")
+            else:
+                g.log_answer(None, "contradicts" if (b.kind == "ask" and n in (0, 2)) else "matches", "fine")
+        g.set_tells({"hedges": 0, "hedge_terms": {}, "restarts": 0, "fillers": 0, "avg_turn_words": 9.0, "words": 90, "wpm": 140, "long_pauses": 0, "longest_pause_ms": None, "talkovers": 0, "connectors": 2, "reasons": 1, "sensory": 2, "specifics": 3, "answers": 6})
+        wrong = {e.slot for e in g.entries if e.verdict == "contradicts"}
+        right = {e.slot for e in g.entries if e.verdict == "matches" and e.slot in FACTS_SLOTS} - wrong
+        ev = [{"kind": "smile", "slot": sl, "ms": 900} for sl in (right if face_on_true_answers else wrong)]
+        g.set_face({"events": ev, "frames": 400, "present": 390})
+        return g, wrong
+
+    from backend.game import FACTS as FACTS_SLOTS
+
+    smiling_on_truth, wrong = play(True)
+    r1 = smiling_on_truth.finish()
+    assert wrong and r1["face"]["smiles"] == 0 and r1["scorecard"]["face"]["word"] == "poker-faced"  # smiles on true answers are not held against you
+    smiling_on_lies, wrong = play(False)
+    r2 = smiling_on_lies.finish()
+    assert r2["face"]["smiles"] == len(wrong) >= 1 and r2["scorecard"]["face"]["word"] == "tell-tale"
+    assert r1["score"] - r2["score"] <= 6  # still light and capped
 
 
 def test_no_face_data_means_no_face_score_at_all():

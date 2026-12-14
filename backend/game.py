@@ -756,16 +756,19 @@ class Game:
         self.face = {"events": events, "frames": max(0, min(int(raw.get("frames") or 0), 100_000)), "present": max(0, min(int(raw.get("present") or 0), 100_000))}
 
     def _face_summary(self) -> dict | None:
+        """The face only counts against you while you were giving a wrong, unclear or off-story answer: a smile on a true
+        answer is just a smile. (A game rule, not a lie detector.)"""
         if not self.face or self.face["frames"] < 30 or self.face["present"] < 20 or self.face["present"] < 0.3 * self.face["frames"]:
             return None  # too little of a face seen to say anything about it
-        count = lambda k: sum(1 for e in self.face["events"] if e["kind"] == k)  # noqa: E731
-        asked = {e.slot for e in self.entries if e.kind == "ask"}
-        tainted = sorted({e.get("slot") for e in self.face["events"] if e["kind"] in ("smile", "brows", "tense", "away") and e.get("slot") in asked})
+        lies = {e.slot for e in self.entries if e.verdict in ("contradicts", "unclear", "missing") and e.slot in FACTS}
+        leaks_ev = [e for e in self.face["events"] if e["kind"] in ("smile", "brows", "tense", "away") and e.get("slot") in lies]
+        count = lambda k: sum(1 for e in leaks_ev if e["kind"] == k)  # noqa: E731
+        leaking = sorted({e["slot"] for e in leaks_ev})
         return {
-            "smiles": count("smile"), "brows": count("brows"), "tense": count("tense"), "away": count("away"), "lost": count("lost"),
-            "away_s": round(sum(e["ms"] for e in self.face["events"] if e["kind"] == "away") / 1000),
-            "tainted": [FACTS[sl][0] for sl in tainted if sl in FACTS], "answers": len(asked),
-            "clean": max(0, len(asked) - len(tainted)),
+            "smiles": count("smile"), "brows": count("brows"), "tense": count("tense"), "away": count("away"),
+            "lost": sum(1 for e in self.face["events"] if e["kind"] == "lost"),
+            "away_s": round(sum(e["ms"] for e in leaks_ev if e["kind"] == "away") / 1000),
+            "tainted": [FACTS[sl][0] for sl in leaking], "answers": len(lies), "clean": len(lies) - len(leaking),
         }
 
     def board(self, now: float) -> dict:
@@ -805,7 +808,7 @@ class Game:
             parts["hedging"] = (0.05, (max(0.0, HEDGE_LIMIT - self.tells["hedges"]), HEDGE_LIMIT))
         face = self._face_summary()
         if face and face["answers"] > 0:
-            # A light, capped rule: a face that gives you away costs a few points at most (a game rule, not a lie detector).
+            # A light, capped rule (only over answers that were wrong or off-story): a face that gives you away costs a few points at most (a game rule, not a lie detector).
             parts["poker face"] = (0.07, (max(0.4, face["clean"] / face["answers"]) * face["answers"], face["answers"]))
         live = {k: v for k, v in parts.items() if v[1][1] > 0}
         total = None
@@ -830,7 +833,7 @@ class Game:
         reasons += [(f"you denied something true about {e.label}" if e.claim_true else f"you agreed with a false claim about {e.label}") for e in self.entries if e.kind == "trap" and e.verdict == "contradicts"]
         if face:
             if face["smiles"] >= 2:
-                reasons.append(f"you smiled {face['smiles']} times while answering, which gave you away")
+                reasons.append(f"you smiled {face['smiles']} times while giving wrong answers, which gave you away")
             if face["away"] >= 2:
                 reasons.append(f"you turned away from the camera {face['away']} times")
             if face["brows"] >= 2:
@@ -948,8 +951,8 @@ class Game:
             story = min(story, answers + 2.5)  # a story the record contradicts can't be compelling, however colourful
         face = self._face_summary()
         poker = None
-        if face and face["answers"] > 0:
-            poker = 10 * face["clean"] / face["answers"]
+        if face:
+            poker = 10.0 if face["answers"] == 0 else 10 * face["clean"] / face["answers"]  # nothing wrong said, nothing to give away
         return {
             "face": entry(poker, "tell-tale", "steady", "poker-faced", smiles=face["smiles"] if face else None, brows=face["brows"] if face else None, away=face["away"] if face else None),
             "story": entry(story, "flat", "believable", "gripping", connectors=t.get("connectors") if t else None, reasons=t.get("reasons") if t else None, vivid=t.get("sensory") if t else None, specifics=t.get("specifics") if t else None),
