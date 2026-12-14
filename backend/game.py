@@ -716,8 +716,8 @@ class Game:
         self.face = {"events": events, "frames": max(0, min(int(raw.get("frames") or 0), 100_000)), "present": max(0, min(int(raw.get("present") or 0), 100_000))}
 
     def _face_summary(self) -> dict | None:
-        if not self.face or self.face["frames"] < 30:
-            return None
+        if not self.face or self.face["frames"] < 30 or self.face["present"] < 20 or self.face["present"] < 0.3 * self.face["frames"]:
+            return None  # too little of a face seen to say anything about it
         count = lambda k: sum(1 for e in self.face["events"] if e["kind"] == k)  # noqa: E731
         asked = {e.slot for e in self.entries if e.kind == "ask"}
         tainted = sorted({e.get("slot") for e in self.face["events"] if e["kind"] in ("smile", "brows", "tense", "away") and e.get("slot") in asked})

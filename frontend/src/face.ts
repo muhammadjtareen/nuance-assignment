@@ -26,6 +26,7 @@ export function createFaceTracker(opts: Options) {
   const events: FaceEvent[] = [];
   let frames = 0;
   let present = 0;
+  const peak = { smile: 0, brows: 0, tense: 0, away: 0 };
 
   async function run() {
     let faceapi: typeof import("@vladmandic/face-api");
@@ -83,17 +84,20 @@ export function createFaceTracker(opts: Options) {
             const width = pts[16].x - pts[0].x || 1;
             const turned = clamp((Math.abs((pts[30].x - pts[0].x) / width - 0.5) - 0.12) / 0.14); // 0 facing the camera, 1 clearly turned
             const raw = { smile: ex.happy, brows: ex.surprised, tense: ex.angry + ex.disgusted, away: turned };
-            for (const k of ["smile", "brows", "tense", "away"] as const) ema[k] = 0.5 * ema[k] + 0.5 * raw[k];
+            for (const k of ["smile", "brows", "tense", "away"] as const) {
+              ema[k] = 0.5 * ema[k] + 0.5 * raw[k];
+              peak[k] = Math.max(peak[k], ema[k]);
+            }
             if (base.n < CALIBRATE_FRAMES) {
               // The first few seconds set what this face looks like at rest.
               base.smile += ema.smile; base.brows += ema.brows; base.tense += ema.tense; base.n += 1;
             }
             const rest = base.n >= CALIBRATE_FRAMES ? { smile: base.smile / base.n, brows: base.brows / base.n, tense: base.tense / base.n } : null;
             if (rest) {
-              step("smile", ema.smile > Math.max(0.55, rest.smile + 0.35), 3, now);
-              step("brows", ema.brows > Math.max(0.45, rest.brows + 0.3), 3, now);
-              step("tense", ema.tense > Math.max(0.5, rest.tense + 0.3), 4, now);
-              step("away", ema.away >= 0.95, 5, now);
+              step("smile", ema.smile > Math.max(0.35, rest.smile + 0.22), 2, now);
+              step("brows", ema.brows > Math.max(0.3, rest.brows + 0.22), 2, now);
+              step("tense", ema.tense > Math.max(0.4, rest.tense + 0.25), 3, now);
+              step("away", ema.away >= 0.9, 4, now);
             }
             step("lost", false, 1, now);
             opts.onLive({ ready: true, present: true, smile: ema.smile, brows: ema.brows, tense: ema.tense, away: ema.away });
@@ -125,5 +129,7 @@ export function createFaceTracker(opts: Options) {
       return { events: events.map((e) => ({ kind: e.kind, slot: e.slot, ms: Math.round(e.ms) })), frames, present };
     },
     events: () => events.slice(),
+    /** For the session trace: how much it has seen, and the highest each signal has reached. */
+    stats: () => ({ frames, present, peak: { smile: +peak.smile.toFixed(2), brows: +peak.brows.toFixed(2), tense: +peak.tense.toFixed(2), away: +peak.away.toFixed(2) } }),
   };
 }

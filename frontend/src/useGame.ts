@@ -494,7 +494,19 @@ export function useGame() {
         r.face = createFaceTracker({
           getVideo: () => selfRef.current,
           getSlot: () => (r.stage === "interview" && r.introDone && r.pendingSlot && !r.pendingSlot.startsWith("derived:") ? r.pendingSlot : null),
-          onLive: (l) => isCurrent(r) && setFaceLive(l),
+          onLive: (l) => {
+            if (!isCurrent(r)) return;
+            setFaceLive(l);
+            const t = performance.now();
+            if (!l.ready && !r.reacted.faceModel) {
+              r.reacted.faceModel = t;
+              trace(r, "face-model-failed");
+            }
+            if (t - (r.reacted.faceLive ?? 0) > 2000) {
+              r.reacted.faceLive = t; // for the session trace: what the face reader sees, every two seconds
+              trace(r, "face-live", { present: l.present, smile: +l.smile.toFixed(2), brows: +l.brows.toFixed(2), tense: +l.tense.toFixed(2), away: +l.away.toFixed(2), ...(r.face?.stats() ?? {}) });
+            }
+          },
           onEvent: (ev) => {
             if (!isCurrent(r)) return;
             setFaceEvents((prev) => [...prev.slice(-5), ev]);
