@@ -471,6 +471,9 @@ export function useGame() {
         : r.facePresent === false
           ? "First, in one sharp sentence, tell the guest that you cannot see their face and that they need to get into the frame. Then "
           : "";
+      if (r.cameraOn && r.facePresent === true) {
+        void r.conv.append("thinking", "The page's own face check says the guest's face IS in frame. Do not say you cannot see their face or only part of it. If you ever think otherwise, trust this check.").catch(() => undefined);
+      }
       if (!r.cameraOn) void r.conv.append("thinking", "The guest's camera is off, so you cannot see them. Never describe how they look.").catch(() => undefined);
       const q = r.prompts.question;
       if (forced) send(r, r.prompts.opening); // the intro never landed cleanly: say it all again, intro and question together
