@@ -303,3 +303,27 @@ def test_a_measured_tell_is_used_against_a_wrong_answer_but_not_a_true_one():
     assert "lying" not in right["next"]["reply"]
     junk = client.post(f"/api/game/{gid}/answer", json={"verdict": "matches", "quote": "x", "face": ["a", "b", "c", "d", "e"]})
     assert junk.status_code == 422  # bounded
+
+
+def test_a_retried_answer_after_a_dropped_connection_is_not_logged_twice():
+    gid, _ = new_game()
+    body = {"verdict": "matches", "quote": "I arrived at seven thirty", "seq": 0}
+    first = client.post(f"/api/game/{gid}/answer", json=body).json()
+    entries_after_first = len(first["board"]["entries"])
+    again = client.post(f"/api/game/{gid}/answer", json=body).json()  # the page never saw the reply and sent it again
+    assert again == first  # the very same reply
+    state = client.post(f"/api/game/{gid}/finish").json()["result"]
+    assert len(state["evidence"]) == entries_after_first  # still one entry for that answer
+    # a different answer number is a different answer
+    nxt = client.post(f"/api/game/{gid}/answer", json={"verdict": "matches", "quote": "x", "seq": 1})
+    assert nxt.status_code in (200, 422)
+
+
+def test_an_answer_without_a_number_still_works_as_before():
+    gid, _ = new_game()
+    assert client.post(f"/api/game/{gid}/answer", json={"verdict": "matches", "quote": "fine"}).status_code == 200
+
+
+def test_answers_to_a_game_that_is_gone_say_so_in_plain_words():
+    r = client.post("/api/game/doesnotexist/answer", json={"verdict": "matches", "quote": "x", "seq": 0})
+    assert r.status_code == 404 and "expired" in r.json()["detail"]["message"].lower()

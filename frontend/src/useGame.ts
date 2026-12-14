@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createNuanceConversation, type ToolCall } from "@nuancelabs/js-sdk";
+import { nextLine, retryWhileOffline, type LineEvent } from "./resilience";
 import { createFaceTracker, type FaceEvent, type FaceLive } from "./face";
 import { audioContext, makeMeter, newFx, TELL_WORDS, type Fx, type Meter } from "./fx";
 import { api, explain, type Board, type Card, type Exhibit, type Pin, type Problem, type Result, type Tells } from "./api";
@@ -519,6 +520,30 @@ export function useGame() {
     [say, trace],
   );
 
+  /** One place for what a lost or returning connection does (the rules live in resilience.ts and are tested there). */
+  const applyLine = useCallback(
+    (r: Run, event: LineEvent) => {
+      if (!isCurrent(r)) return;
+      const { state, actions } = nextLine({ offline: r.offline, needsReask: r.needsReask }, event, { interviewing: r.stage === "interview" && r.introDone, hasOpenQuestion: Boolean(r.openSay) });
+      r.offline = state.offline;
+      r.needsReask = state.needsReask;
+      for (const action of actions) {
+        if (action === "pause-timers") {
+          trace(r, "line-lost");
+          clearTimer(r, "prod");
+          clearTimer(r, "nudge"); // nothing to chase while the line is down
+        } else if (action === "show-lost-notice") {
+          setNotice(event === "browser-offline" ? "You're offline. The game picks up where it was as soon as your connection is back." : "The line has gone dead. Trying to get her back.");
+        } else if (action === "clear-notice") {
+          setNotice(null);
+        } else if (action === "reask") {
+          recover(r);
+        }
+      }
+    },
+    [recover, trace],
+  );
+
   const maybeOpen = useCallback(
     (r: Run) => {
       if (!isCurrent(r) || r.stage !== "waiting" || !(r.presented && r.started && r.cardDone)) return;
@@ -614,17 +639,10 @@ export function useGame() {
         }
         // Give the listener the guest's latest words first, so the timeline can place what they claimed.
         await api.hear(r.gameId, r.allText).then((h) => isCurrent(r) && setHeard(h.heard)).catch(() => undefined);
-        const answerBody = { verdict, quote, latency_ms: latency, face: [...new Set(r.faceBySlot[r.pendingSlot ?? ""] ?? [])].slice(0, 4) };
-        let res: Awaited<ReturnType<typeof api.answer>> | undefined;
-        for (let attempt = 0; res === undefined; attempt++) {
-          try {
-            res = await api.answer(r.gameId, answerBody);
-          } catch (e) {
-            // Only a request that never left the browser (offline) is retried: nothing reached the game, so nothing is logged twice.
-            if ((e as { code?: string }).code !== "offline" || attempt >= 3) throw e;
-            await new Promise((resolve) => window.setTimeout(resolve, 1500));
-          }
-        }
+        // `seq` is this answer's number: if the connection drops after the game logged it but before the reply came
+        // back, the retry is recognised by the server and answered with the same reply, never logged twice.
+        const answerBody = { verdict, quote, latency_ms: latency, seq: r.logged, face: [...new Set(r.faceBySlot[r.pendingSlot ?? ""] ?? [])].slice(0, 4) };
+        const res = await retryWhileOffline(() => api.answer(r.gameId, answerBody));
         if (!isCurrent(r)) return { output: { ok: true }, reply: false };
         clearTimer(r, "nudge");
         setBoard(res.board);
@@ -842,14 +860,8 @@ export function useGame() {
             setNotice("Mira is taking a while to come in. A VPN or privacy extension can block the call. Try turning it off.");
             break;
           case "network-changed":
-            if (event.quality === "lost") {
-              r.offline = true;
-              trace(r, "line-lost");
-              clearTimer(r, "prod");
-              clearTimer(r, "nudge"); // nothing to chase while the line is down
-            } else if (r.offline && event.quality === "good") {
-              recover(r);
-            }
+            if (event.quality === "lost") applyLine(r, "lost");
+            else if (event.quality === "good") applyLine(r, "back");
             setNotice(event.quality === "good" ? null : event.quality === "lost" ? "The line has gone dead. Trying to get her back." : "The tape is cutting out. Your connection is weak, so she may lag.");
             break;
           case "mic-silent-changed":
@@ -1003,7 +1015,7 @@ export function useGame() {
         await teardown();
       }
     },
-    [chase, flushTrace, maybeOpen, react, recover, runTool, say, settle, teardown, trace, wireMedia, wrapUp],
+    [applyLine, chase, flushTrace, maybeOpen, react, recover, runTool, say, settle, teardown, trace, wireMedia, wrapUp],
   );
 
   const cardReady = useCallback(() => {
@@ -1057,15 +1069,11 @@ export function useGame() {
     document.addEventListener("visibilitychange", onVisibility);
     const onOffline = () => {
       const r = run.current;
-      if (!r) return;
-      r.offline = true;
-      clearTimer(r, "prod");
-      clearTimer(r, "nudge");
-      setNotice("You're offline. The game will pick up where it was as soon as your connection is back.");
+      if (r) applyLine(r, "browser-offline");
     };
     const onOnline = () => {
       const r = run.current;
-      if (r?.offline) recover(r);
+      if (r) applyLine(r, "browser-online");
     };
     window.addEventListener("offline", onOffline);
     window.addEventListener("online", onOnline);
@@ -1078,7 +1086,7 @@ export function useGame() {
       window.removeEventListener("online", onOnline);
       void teardown();
     };
-  }, [flushTrace, react, recover, teardown]);
+  }, [applyLine, flushTrace, react, teardown]);
 
   return {
     videoRef, audioRef, phase, card, cardVisible, board, result, problem, notice, speaking, endNote, startedAt,

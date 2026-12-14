@@ -24,3 +24,4 @@ start:
 
 test:
 	.venv/bin/python -m pytest tests -q
+	cd frontend && npm test

@@ -127,7 +127,7 @@ export const api = {
     call<{ tells: Tells; note: string | null }>(`/api/game/${id}/tells`, body),
   beat: (id: string, notes: string[]) =>
     call<{ beat: { kind: string; slot?: string; exhibit?: Exhibit }; prompt: string | null; board: Board }>(`/api/game/${id}/beat`, { notes }),
-  answer: (id: string, body: { slot?: string; verdict: string; quote: string; latency_ms?: number; face?: string[] }) =>
+  answer: (id: string, body: { slot?: string; verdict: string; quote: string; latency_ms?: number; seq?: number; face?: string[] }) =>
     call<{ ok: boolean; board: Board; beat: { kind: string; slot?: string; exhibit?: Exhibit }; next: Record<string, unknown> | null; heard: Pin[] }>(`/api/game/${id}/answer`, body),
   finish: (id: string, cutoff = false) => call<{ result: Result; prompt: string; board: Board }>(`/api/game/${id}/finish${cutoff ? "?cutoff=true" : ""}`),
   token: async (): Promise<string> => {

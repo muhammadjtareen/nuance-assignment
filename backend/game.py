@@ -298,6 +298,7 @@ class Game:
     _probed: set = field(default_factory=set)
     _last_probe: int = -9
     _rapid_on: bool = False
+    _replies: dict = field(default_factory=dict)  # answer number -> the reply already given, so a retried request is not logged twice
     _again: set = field(default_factory=set)
     _last_again: int = -9
     _last_tells: int = 0  # how many tells (slow start, hedges, vagueness, a face event) stacked up on the last answer

@@ -171,6 +171,7 @@ class Answer(BaseModel):
     verdict: str = Field(max_length=20)
     quote: str = Field(max_length=600)
     latency_ms: int | None = Field(default=None, ge=0, le=600_000)
+    seq: int | None = Field(default=None, ge=0, le=1000)  # which answer this is, so a retry after a dropped connection is recognised
     face: list[str] = Field(default_factory=list, max_length=4)  # expression events measured in the browser while they answered
 
 
@@ -285,6 +286,8 @@ async def game_beat(game_id: str, body: BeatRequest | None = None):
 async def game_answer(game_id: str, body: Answer):
     """She reports an answer; the reply is her next move, as exact words, with her memory."""
     game = _game(game_id)
+    if body.seq is not None and body.seq in game._replies:
+        return game._replies[body.seq]  # the same answer arriving again (a retry): give back the reply it already got
     entry = game.log_answer(body.slot, body.verdict, body.quote, body.latency_ms)
     log.info("game %s answer slot=%s verdict=%s latency=%s", game_id[:6], body.slot or "(open)", body.verdict, body.latency_ms)
     now = time.time()
@@ -312,7 +315,10 @@ async def game_answer(game_id: str, body: Answer):
         observe = False  # no extra remarks in the rapid round, or around her reading their own words back
     nxt = None if beat["kind"] == "wrap" else persona.turn_result(beat, notes, entries, game.revisions(), game.mood, observe, game.said())
     debuglog.write(game_id, "server", "answer", {**body.model_dump(), "next": beat, "result": nxt})
-    return {"ok": True, "board": game.board(now), "beat": beat, "next": nxt, "heard": list(game.heard.values())}
+    reply = {"ok": True, "board": game.board(now), "beat": beat, "next": nxt, "heard": list(game.heard.values())}
+    if body.seq is not None:
+        game._replies[body.seq] = reply
+    return reply
 
 
 @app.post("/api/game/{game_id}/finish")
