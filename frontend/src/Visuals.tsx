@@ -131,3 +131,22 @@ export function Slam({ id, tone, text }: { id: number; tone: "ok" | "bad" | "meh
   if (!id) return null;
   return <div className={`slam slam--${tone}`} key={id} aria-hidden="true"><span>{text}</span></div>;
 }
+
+const FACE_LABEL: Record<string, string> = { smile: "smiled", brows: "raised your eyebrows", tense: "tightened your face", away: "turned away", lost: "left the frame" };
+
+/** The face gauge: what the camera is reading on your face right now, and the tells it has caught. */
+export function FaceGauge({ live, events, cameraOn, labelFor }: { live: import("./face").FaceLive | null; events: import("./face").FaceEvent[]; cameraOn: boolean; labelFor: (slot: string) => string }) {
+  if (!cameraOn) return <div className="facegauge facegauge--off"><b>Face gauge</b><small>Camera off: nothing to read.</small></div>;
+  const rows: [string, number][] = [["Smile", live?.smile ?? 0], ["Brows", live?.brows ?? 0], ["Tense", live?.tense ?? 0], ["Turned", live?.away ?? 0]];
+  const last = events[events.length - 1];
+  return (
+    <div className="facegauge" aria-label="Facial expression gauge">
+      <div className="facegauge__top"><b>Face gauge</b><small>{!live ? "starting…" : !live.ready ? "unavailable" : live.present ? "reading you" : "no face in frame"}</small></div>
+      {rows.map(([name, v]) => (
+        <div className="facegauge__row" key={name}><span>{name}</span><div><i className={v > 0.6 ? "hot" : ""} style={{ width: `${Math.round(Math.min(1, v) * 100)}%` }} /></div></div>
+      ))}
+      {last && <p className="facegauge__last" key={last.at}>Caught: you {FACE_LABEL[last.kind]}{last.slot ? ` answering about ${labelFor(last.slot)}` : ""}.</p>}
+      <small className="facegauge__note">Measured on your device. Nothing is uploaded.</small>
+    </div>
+  );
+}

@@ -170,3 +170,36 @@ def test_the_spoken_verdict_is_shorter_than_the_written_one():
     short = _short_reason(long)
     assert len(short) < len(long) - 25 and "..." in short and short.endswith("but the record disagrees")
     assert _short_reason('you said "the library" about where, and the record says otherwise').startswith('you said "the library"')
+
+
+def _played_game(face):
+    g = Game(generate_case(5), T0)
+    for _ in range(14):
+        b = g.next_beat(T0)
+        if b.kind == "wrap":
+            break
+        if b.kind in ("trap",):
+            g.log_answer(None, "matches", "yes, that is right" if b.claim_true else "no, that is not right")
+        else:
+            g.log_answer(None, "matches", "fine")
+    g.set_tells({"hedges": 0, "hedge_terms": {}, "restarts": 0, "fillers": 0, "avg_turn_words": 9.0, "words": 90, "wpm": 140, "long_pauses": 0, "longest_pause_ms": None, "talkovers": 0, "connectors": 2, "reasons": 1, "sensory": 2, "specifics": 3, "answers": 6})
+    if face is not None:
+        asked = [e.slot for e in g.entries if e.kind == "ask"]
+        g.set_face(face(asked))
+    return g
+
+
+def test_a_face_that_gives_you_away_is_listed_scored_lightly_and_capped():
+    clean = _played_game(lambda asked: {"events": [], "frames": 400, "present": 390}).finish()
+    leaky = _played_game(lambda asked: {"events": [{"kind": "smile", "slot": s, "ms": 900} for s in asked] + [{"kind": "away", "slot": asked[0], "ms": 3000}, {"kind": "away", "slot": asked[1], "ms": 2000}], "frames": 400, "present": 390}).finish()
+    assert leaky["face"]["smiles"] == len(leaky["face"]["tainted"]) >= 2 and leaky["face"]["away_s"] == 5
+    assert leaky["score"] < clean["score"] and clean["score"] - leaky["score"] <= 6  # light and capped
+    assert any("smiled" in h and "gave you away" in h for h in leaky["highlights"]) or leaky["outcome"] == "cleared"
+    assert leaky["scorecard"]["face"]["word"] == "tell-tale" and clean["scorecard"]["face"]["word"] == "poker-faced"
+
+
+def test_no_face_data_means_no_face_score_at_all():
+    r = _played_game(None).finish()
+    assert r["face"] is None and r["scorecard"]["face"] is None and "poker face" not in r["parts"]
+    short = _played_game(lambda asked: {"events": [{"kind": "smile", "slot": asked[0], "ms": 0}], "frames": 5, "present": 5}).finish()
+    assert short["face"] is None  # too few frames to say anything

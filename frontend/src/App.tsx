@@ -3,7 +3,7 @@ import { CARD_MS, CUTOFF_MS, useGame } from "./useGame";
 import type { Card, Entry, Exhibit, Problem, Result, Scorecard, Tells } from "./api";
 import { Timeline } from "./Timeline";
 import { Sketch } from "./Sketch";
-import { Gauge, Polygraph, Slam, SuspectFeed, Waveform } from "./Visuals";
+import { FaceGauge, Gauge, Polygraph, Slam, SuspectFeed, Waveform } from "./Visuals";
 import { suspicion } from "./fx";
 import { CAMERA_REQUIRED, DeviceCheck } from "./Gate";
 import { initSound, setMuted, sfx } from "./sound";
@@ -128,6 +128,7 @@ function ScorecardPanel({ card }: { card: Scorecard }) {
         <Rating label="Detail" rating={card.detail} note={card.detail ? `${card.detail.words_per_answer ?? "?"} words an answer, ${card.detail.volunteered} offered unasked` : undefined} />
         <Rating label="Ums, uhs and restarts" rating={f} note={f ? `${f.fillers ?? 0} fillers, ${f.restarts ?? 0} restarts` : undefined} />
         <Rating label="How convincing" rating={card.convincing} />
+        <Rating label="Poker face" rating={card.face ?? null} note={card.face ? `${card.face.smiles ?? 0} smiles, ${card.face.brows ?? 0} raised brows, ${card.face.away ?? 0} turned away` : undefined} />
       </div>
       <p className="small">These count words and answers. They're a game rule, not a judgement of how anyone speaks.</p>
     </section>
@@ -163,6 +164,13 @@ function GaveAway({ result, noticed }: { result: Result; noticed: string[] }) {
   for (const r of result.revisions) rows.push(`You changed ${r.label}: ${r.versions.join(" → ")}.`);
   for (const e of result.evidence) if (e.kind === "ask" && e.verdict === "contradicts") rows.push(`What you said about ${e.label} did not match the record.`);
   for (const e of result.evidence) if (e.kind === "trap" && e.verdict === "contradicts") rows.push(e.claim_true ? `You denied something true about ${e.label}.` : `You agreed with a bluff about ${e.label}.`);
+  const f = result.face;
+  if (f) {
+    if (f.smiles >= 1) rows.push(`You smiled ${f.smiles} time${f.smiles === 1 ? "" : "s"} while answering${f.tainted.length ? ` (${f.tainted.slice(0, 3).join(", ")})` : ""}, which gave you away.`);
+    if (f.brows >= 1) rows.push(`You raised your eyebrows ${f.brows} time${f.brows === 1 ? "" : "s"} when pressed.`);
+    if (f.tense >= 1) rows.push(`Your face tightened ${f.tense} time${f.tense === 1 ? "" : "s"}.`);
+    if (f.away >= 1) rows.push(`You turned away from the camera ${f.away} time${f.away === 1 ? "" : "s"} (${f.away_s} seconds).`);
+  }
   if (result.hesitations && result.hesitations.count > 0) rows.push(`You took more than four seconds to start answering ${result.hesitations.count} time${result.hesitations.count === 1 ? "" : "s"}.`);
   if (t && t.hedges >= 2) rows.push(`You hedged ${t.hedges} times${Object.keys(t.hedge_terms).length ? ` (${Object.keys(t.hedge_terms).slice(0, 2).join(", ")})` : ""}.`);
   if (t && t.fillers + t.restarts >= 4) rows.push(`${t.fillers} ums and uhs and ${t.restarts} restarts.`);
@@ -419,7 +427,10 @@ export function App() {
           <div className="plate"><span>Det. Mira</span><small>{status || "AI character"}</small></div>
           {inRoom && (
             <div className="monitors">
-              <SuspectFeed videoRef={g.selfRef} cameraOn={g.cameraOn} />
+              <div className="monitors__left">
+                <SuspectFeed videoRef={g.selfRef} cameraOn={g.cameraOn} />
+                {g.phase === "interview" && <FaceGauge live={g.faceLive} events={g.faceEvents} cameraOn={g.cameraOn} labelFor={(slot) => g.card?.facts.find((f) => f.id === slot)?.label ?? slot} />}
+              </div>
               <div className="monitors__right">
                 <Polygraph fxRef={g.fx} active={g.phase === "interview"} />
                 <div className="yourvoice"><span>Your voice</span><Waveform read={() => g.fx.current.user()} color="#9ad7ff" label="Your microphone level" /></div>

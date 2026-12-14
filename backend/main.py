@@ -183,6 +183,7 @@ class TellsIn(BaseModel):
     pauses_ms: list[int] = Field(default_factory=list, max_length=200)
     talkovers: int = 0
     turn_words: list[int] = Field(default_factory=list, max_length=200)
+    face: dict | None = None  # expression events measured in the browser
 
 
 def _game(game_id: str) -> Game:
@@ -251,6 +252,7 @@ async def game_tells(game_id: str, body: TellsIn):
     game = _game(game_id)
     measured = tells.analyse(body.transcript, body.speech_ms, body.pauses_ms, body.talkovers, body.turn_words)
     game.set_tells(measured)
+    game.set_face(body.face)
     log.info("game %s tells hedges=%s pauses=%s restarts=%s", game_id[:6], measured["hedges"], measured["long_pauses"], measured["restarts"])
     flagged = bool(measured["hedges"] or measured["long_pauses"] or measured["restarts"])
     return {"tells": measured, "note": tells.describe(measured) if flagged else None}

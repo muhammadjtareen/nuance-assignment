@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createNuanceConversation, type ToolCall } from "@nuancelabs/js-sdk";
+import { createFaceTracker, type FaceEvent, type FaceLive } from "./face";
 import { audioContext, makeMeter, newFx, TELL_WORDS, type Fx, type Meter } from "./fx";
 import { api, explain, type Board, type Card, type Exhibit, type Pin, type Problem, type Result, type Tells } from "./api";
 
@@ -68,6 +69,9 @@ type Run = {
   hiddenAt: number | null;
   walkedOut: boolean;
   silences: number; // dramatic pauses used so far
+  labels: Record<string, string>; // slot -> what it is about, for her remarks about your face
+  face: ReturnType<typeof createFaceTracker> | null;
+  faceComments: number;
   introDone: boolean; // she has said who she is (the flag the rest of the interview waits on)
   introTries: number;
   // one instruction at a time: she must finish one before we send the next
@@ -103,6 +107,8 @@ export function useGame() {
   const [holding, setHolding] = useState(false);
   const [introDone, setIntroDone] = useState(false);
   const [noticed, setNoticed] = useState<string[]>([]);
+  const [faceLive, setFaceLive] = useState<FaceLive | null>(null);
+  const [faceEvents, setFaceEvents] = useState<FaceEvent[]>([]);
   const [pressedAt, setPressedAt] = useState<number | null>(null);
 
   const [phase, setPhase] = useState<Phase>("idle");
@@ -209,6 +215,7 @@ export function useGame() {
   const teardown = useCallback(async () => {
     const r = run.current;
     run.current = null;
+    r?.face?.stop();
     const a = audio.current;
     a.avatar?.close();
     a.user?.close();
@@ -330,7 +337,9 @@ export function useGame() {
         r.userSegStart = null;
       }
       try {
-        await api.tells(r.gameId, { transcript: r.allText, speech_ms: Math.round(r.speechMs), pauses_ms: [], talkovers: r.talkovers, turn_words: r.turnWords });
+        const faceSummary = r.face?.summary();
+        r.face?.stop();
+        await api.tells(r.gameId, { transcript: r.allText, speech_ms: Math.round(r.speechMs), pauses_ms: [], talkovers: r.talkovers, turn_words: r.turnWords, ...(faceSummary ? { face: faceSummary } : {}) });
         const res = await api.finish(r.gameId, mode === "cutoff");
         if (!isCurrent(r)) return;
         r.finished = true;
@@ -479,6 +488,31 @@ export function useGame() {
       // The introduction comes first, on its own. The guest is free to talk (nobody likes being muted): if they
       // talk over her she says it again, and answers given before the intro is done are not scored. The flag flips
       // only when the API says the reply finished (`session.output_audio.done`, completed) and she named herself.
+      // Measure the guest's expressions on their own device (calibrating during her introduction). Events become
+      // things she says (measured facts, behaviour only), part of the score, and lines on the end screen.
+      if (r.cameraOn) {
+        r.face = createFaceTracker({
+          getVideo: () => selfRef.current,
+          getSlot: () => (r.stage === "interview" && r.introDone && r.pendingSlot && !r.pendingSlot.startsWith("derived:") ? r.pendingSlot : null),
+          onLive: (l) => isCurrent(r) && setFaceLive(l),
+          onEvent: (ev) => {
+            if (!isCurrent(r)) return;
+            setFaceEvents((prev) => [...prev.slice(-5), ev]);
+            trace(r, "face", { kind: ev.kind, slot: ev.slot });
+            if (ev.kind === "lost" || ev.slot === null || r.stage !== "interview" || r.faceComments >= 6) return;
+            const about = r.labels[ev.slot] ?? "that";
+            const said: Record<string, string> = {
+              smile: `The guest's camera, measured just now, shows they smiled while answering about ${about}. In one short sentence starting with I notice, tell them you saw that smile and that it makes you doubt them.`,
+              brows: `The guest's camera, measured just now, shows they raised their eyebrows while answering about ${about}. In one short sentence starting with I notice, tell them you saw that and want to know why.`,
+              tense: `The guest's camera, measured just now, shows their face tighten (a frown or pressed lips) while answering about ${about}. In one short sentence starting with I notice, say you saw that.`,
+              away: `The guest's camera, measured just now, shows they turned their face away while answering about ${about}. In one short sentence starting with I notice, tell them to look at you.`,
+            };
+            r.faceComments += 1;
+            react(r, `face-${ev.kind}`, `${said[ev.kind]} It is a measured expression: behaviour only, never about their looks or feelings, and never proof.`);
+          },
+        });
+        r.face.start();
+      }
       r.introDone = false;
       // She enters the room now: listen again, and she may speak.
       void r.conv.sendInterfaceEvent({ type: "session.input_audio.unmute" }).catch(() => undefined);
@@ -491,7 +525,7 @@ export function useGame() {
       });
       startHearing(r);
     },
-    [afterIntro, say, startHearing, trace],
+    [afterIntro, react, say, startHearing, trace],
   );
 
   /** Her one tool: she reports an answer, and the result is her next move with the full context. */
@@ -579,6 +613,8 @@ export function useGame() {
       setCallEnded(false);
       setIntroDone(false);
       setNoticed([]);
+      setFaceLive(null);
+      setFaceEvents([]);
       setPressedAt(Date.now());
 
       let game;
@@ -629,6 +665,9 @@ export function useGame() {
         hiddenAt: null,
         walkedOut: false,
         silences: 0,
+        labels: Object.fromEntries(game.card.facts.map((f) => [f.id, f.label])),
+        face: null,
+        faceComments: 0,
         introDone: false,
         introTries: 0,
         speechPending: false,
@@ -919,6 +958,6 @@ export function useGame() {
 
   return {
     videoRef, audioRef, phase, card, cardVisible, board, result, problem, notice, speaking, endNote, startedAt,
-    exhibit, tells, hedgeTerms, heard, liveText, selfRef, fx, cameraOn, callEnded, pressedAt, holding, introDone, noticed, attachSelf, start, hangUp, reset, cardReady,
+    exhibit, tells, hedgeTerms, heard, liveText, selfRef, fx, cameraOn, callEnded, pressedAt, holding, introDone, noticed, faceLive, faceEvents, attachSelf, start, hangUp, reset, cardReady,
   };
 }

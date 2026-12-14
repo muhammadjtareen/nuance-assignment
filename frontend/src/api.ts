@@ -51,6 +51,7 @@ export type Tells = {
 };
 export type Rating = { score: number; word: string };
 export type Scorecard = {
+  face?: (Rating & { smiles: number | null; brows: number | null; away: number | null }) | null;
   story?: (Rating & { connectors: number | null; reasons: number | null; vivid: number | null; specifics: number | null }) | null;
   answers: Rating | null;
   detail: (Rating & { words_per_answer: number | null; volunteered: number }) | null;
@@ -62,6 +63,7 @@ export type Result = {
   outcome: "cleared" | "charged" | null;
   pass_score: number;
   rank?: string | null;
+  face?: { smiles: number; brows: number; tense: number; away: number; lost: number; away_s: number; tainted: string[]; answers: number; clean: number } | null;
   charge?: string | null;
   moments?: { best: Moment | null; worst: Moment | null };
   say: string;
@@ -121,7 +123,7 @@ export const api = {
   turn: (id: string, text: string, latencyMs?: number) =>
     call<{ resolved: boolean; final: boolean; heard: Pin[]; board: Board }>(`/api/game/${id}/turn`, { text, latency_ms: latencyMs ?? null }),
   hear: (id: string, text: string) => call<{ heard: Pin[] }>(`/api/game/${id}/hear`, { text }),
-  tells: (id: string, body: { transcript: string; speech_ms: number; pauses_ms: number[]; talkovers: number; turn_words: number[] }) =>
+  tells: (id: string, body: { transcript: string; speech_ms: number; pauses_ms: number[]; talkovers: number; turn_words: number[]; face?: { events: { kind: string; slot: string | null; ms: number }[]; frames: number; present: number } }) =>
     call<{ tells: Tells; note: string | null }>(`/api/game/${id}/tells`, body),
   beat: (id: string, notes: string[]) =>
     call<{ beat: { kind: string; slot?: string; exhibit?: Exhibit }; prompt: string | null; board: Board }>(`/api/game/${id}/beat`, { notes }),

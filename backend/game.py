@@ -298,6 +298,7 @@ class Game:
     _probed: set = field(default_factory=set)
     _last_probe: int = -9
     _rapid_on: bool = False
+    face: dict | None = None  # measured on the guest's device: expression events, tied to the question being answered
     _nitpicked: set = field(default_factory=set)
     _last_nit: int = -9
     _said: list = field(default_factory=list)  # what the detective has said so far, so she never contradicts or repeats herself
@@ -701,6 +702,32 @@ class Game:
     def set_tells(self, tells: dict) -> None:
         self.tells = tells
 
+    FACE_KINDS = ("smile", "brows", "tense", "away", "lost")
+
+    def set_face(self, raw: dict | None) -> None:
+        """Expression events measured on the guest's own device (nothing but these small numbers is sent here)."""
+        if not isinstance(raw, dict):
+            return
+        events = []
+        for e in (raw.get("events") or [])[:80]:
+            if isinstance(e, dict) and e.get("kind") in self.FACE_KINDS:
+                slot = e.get("slot")
+                events.append({"kind": e["kind"], "slot": slot[:40] if isinstance(slot, str) else None, "ms": max(0, min(int(e.get("ms") or 0), 120_000))})
+        self.face = {"events": events, "frames": max(0, min(int(raw.get("frames") or 0), 100_000)), "present": max(0, min(int(raw.get("present") or 0), 100_000))}
+
+    def _face_summary(self) -> dict | None:
+        if not self.face or self.face["frames"] < 30:
+            return None
+        count = lambda k: sum(1 for e in self.face["events"] if e["kind"] == k)  # noqa: E731
+        asked = {e.slot for e in self.entries if e.kind == "ask"}
+        tainted = sorted({e.get("slot") for e in self.face["events"] if e["kind"] in ("smile", "brows", "tense", "away") and e.get("slot") in asked})
+        return {
+            "smiles": count("smile"), "brows": count("brows"), "tense": count("tense"), "away": count("away"), "lost": count("lost"),
+            "away_s": round(sum(e["ms"] for e in self.face["events"] if e["kind"] == "away") / 1000),
+            "tainted": [FACTS[sl][0] for sl in tainted if sl in FACTS], "answers": len(asked),
+            "clean": max(0, len(asked) - len(tainted)),
+        }
+
     def board(self, now: float) -> dict:
         pending = self._pending
         return {
@@ -736,6 +763,10 @@ class Game:
         }
         if self.tells is not None:
             parts["hedging"] = (0.05, (max(0.0, HEDGE_LIMIT - self.tells["hedges"]), HEDGE_LIMIT))
+        face = self._face_summary()
+        if face and face["answers"] > 0:
+            # A light, capped rule: a face that gives you away costs a few points at most (a game rule, not a lie detector).
+            parts["poker face"] = (0.07, (max(0.4, face["clean"] / face["answers"]) * face["answers"], face["answers"]))
         live = {k: v for k, v in parts.items() if v[1][1] > 0}
         total = None
         if live:
@@ -757,6 +788,13 @@ class Game:
         reasons += [f'you said "{said(e)}" about {e.label}, and the record says otherwise' for e in asked if e.verdict == "contradicts" and e.slot not in recovered]
         reasons += [f'shown the record about {e.label}, you stuck to "{e.quote}"' for e in self.entries if e.kind in ("confront", "revision") and e.verdict == "contradicts"]
         reasons += [(f"you denied something true about {e.label}" if e.claim_true else f"you agreed with a false claim about {e.label}") for e in self.entries if e.kind == "trap" and e.verdict == "contradicts"]
+        if face:
+            if face["smiles"] >= 2:
+                reasons.append(f"you smiled {face['smiles']} times while answering, which gave you away")
+            if face["away"] >= 2:
+                reasons.append(f"you turned away from the camera {face['away']} times")
+            if face["brows"] >= 2:
+                reasons.append(f"you raised your eyebrows {face['brows']} times when pressed")
         if self.tells and self.tells["hedges"] >= 3:
             reasons.append(f"you hedged {self.tells['hedges']} times")
         reasons += [f"you took {e.latency_ms / 1000:.1f} seconds to start answering {e.label}" for e in sorted(timed, key=lambda e: -(e.latency_ms or 0)) if (e.latency_ms or 0) > SLOW_MS]
@@ -788,6 +826,7 @@ class Game:
             "summary": summary,
             "scorecard": card,
             "rank": self._rank(outcome, total, card),
+            "face": face,
             "charge": CHARGES.get(self.case.incident_id),
             "moments": self._moments(),
             "highlights": highlights[:4],
@@ -867,7 +906,12 @@ class Game:
             specifics = clamp(0.4 * clamp(((avg or 0) - 2) / 8) + 0.3 * clamp(t.get("specifics", 0) / max(1.0, n * 1.0)) + 0.3 * clamp(volunteered / 2))
             story = 10 * (0.20 * sequence + 0.10 * reasons + 0.20 * vivid + 0.20 * specifics + 0.15 * consistency + 0.15 * answers / 10)
             story = min(story, answers + 2.5)  # a story the record contradicts can't be compelling, however colourful
+        face = self._face_summary()
+        poker = None
+        if face and face["answers"] > 0:
+            poker = 10 * face["clean"] / face["answers"]
         return {
+            "face": entry(poker, "tell-tale", "steady", "poker-faced", smiles=face["smiles"] if face else None, brows=face["brows"] if face else None, away=face["away"] if face else None),
             "story": entry(story, "flat", "believable", "gripping", connectors=t.get("connectors") if t else None, reasons=t.get("reasons") if t else None, vivid=t.get("sensory") if t else None, specifics=t.get("specifics") if t else None),
             "answers": entry(answers, "weak", "fair", "strong"),
             "detail": entry(detail, "thin", "fair", "rich", words_per_answer=avg, volunteered=volunteered),
