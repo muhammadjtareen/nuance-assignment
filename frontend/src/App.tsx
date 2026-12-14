@@ -348,7 +348,7 @@ export function App() {
 
   const status =
     g.phase === "briefing" && !g.cardVisible ? "Taking her seat…" :
-    g.phase === "interview" ? (g.holding ? "Letting it sit…" : g.speaking === "avatar" ? "Speaking" : g.speaking === "user" ? "Listening" : "Waiting on you") :
+    g.phase === "interview" ? (!g.introDone ? "Introducing herself…" : g.holding ? "Letting it sit…" : g.speaking === "avatar" ? "Speaking" : g.speaking === "user" ? "Listening" : "Waiting on you") :
     g.phase === "verdict" ? "Passing sentence" : "";
 
   return (

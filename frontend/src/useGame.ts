@@ -68,6 +68,8 @@ type Run = {
   hiddenAt: number | null;
   walkedOut: boolean;
   silences: number; // dramatic pauses used so far
+  introDone: boolean; // she has said who she is (the flag the rest of the interview waits on)
+  introTries: number;
   // one instruction at a time: she must finish one before we send the next
   speechPending: boolean;
   queued: string | null;
@@ -99,6 +101,7 @@ export function useGame() {
   const [cameraOn, setCameraOn] = useState(false);
   const [callEnded, setCallEnded] = useState(false);
   const [holding, setHolding] = useState(false);
+  const [introDone, setIntroDone] = useState(false);
   const [pressedAt, setPressedAt] = useState<number | null>(null);
 
   const [phase, setPhase] = useState<Phase>("idle");
@@ -434,13 +437,16 @@ export function useGame() {
   }, []);
 
   /** Everything is ready: she opens the case and asks her first question in the same breath. */
-  const maybeOpen = useCallback(
+  /** She has said who she is: let the guest speak, and only now give her the instructions about what she sees. */
+  const afterIntro = useCallback(
     (r: Run) => {
-      if (!isCurrent(r) || r.stage !== "waiting" || !(r.presented && r.started && r.cardDone)) return;
-      r.stage = "interview";
-      trace(r, "stage", { to: "interview" });
-      setPhase("interview");
-      setStartedAt(Date.now());
+      if (r.introDone || !isCurrent(r)) return;
+      r.introDone = true;
+      clearTimer(r, "introGuard");
+      setIntroDone(true);
+      trace(r, "intro-done", { tries: r.introTries });
+      void r.conv.sendInterfaceEvent({ type: "session.input_audio.unmute" }).catch(() => undefined);
+      void r.conv.append("thinking", "intro_done = true. You have introduced yourself and the case; do not introduce yourself again. Now interrogate.").catch(() => undefined);
       if (r.cameraOn) {
         void r.conv.append("thinking", "Standing rule for this interview: whenever you cannot clearly see the whole of the guest's face on camera (only their forehead, half the face, covered by a hand or hair, out of frame, or too dark), say so in one short sharp sentence as a detective would, for example: I can only see your forehead, show me your face. Say it again only if the framing changes. In this game you also read nervous tells like a detective: if you clearly see the guest sweating, flushed, wiping their brow, swallowing hard or looking flustered, say so in one short sentence starting with I notice, as a challenge and never as proof, for example: I notice you are sweating. Nervous? Never comment on their looks, age, weight or health, never name a medical or emotional cause, and never give advice. The framing remark is about the camera, never about how they look.").catch(() => undefined);
       }
@@ -449,12 +455,33 @@ export function useGame() {
         // No camera is a red flag to a detective: she says so, once, early.
         void r.conv.append("commentary", "The guest has no camera on. As a detective, treat that as a massive red flag: say once, sharply and in your own words, that an innocent person would show their face, and that you are noting it down.").catch(() => undefined);
       }
+    },
+    [trace],
+  );
+
+  const maybeOpen = useCallback(
+    (r: Run) => {
+      if (!isCurrent(r) || r.stage !== "waiting" || !(r.presented && r.started && r.cardDone)) return;
+      r.stage = "interview";
+      trace(r, "stage", { to: "interview" });
+      setPhase("interview");
+      setStartedAt(Date.now());
       // Her own short reactions come from her, so tell her the manner for this game.
       void r.conv.append("thinking", `Your manner in this interview is ${r.mood}. Never cheerful. Act like a real cop in an interrogation: you are deciding whether this person is guilty, you suspect them, you are not impressed, and you do not let anything slide. Your own reactions are eight words at most and never a question, such as: Is that so. Careful now. Sure you did. I've heard better. Go on, I'm listening.`).catch(() => undefined);
+      // The introduction comes first, and nothing else: the guest's microphone is held so they cannot talk over it
+      // (Nuance: a muted guest cannot cut the persona off), and the flag flips only when the API says the reply
+      // finished (`session.output_audio.done`, reason completed) and she actually named herself.
+      r.introDone = false;
+      void r.conv.sendInterfaceEvent({ type: "session.input_audio.mute" }).catch(() => undefined);
+      void r.conv.append("thinking", "intro_done = false. Your first words must introduce yourself: you are Detective Mira, an AI character, you are investigating a case tonight, and the guest is your prime suspect. Say that before anything else, then the case, then your first question. Do not comment on what you see until you have done that.").catch(() => undefined);
       say(r, r.prompts.opening);
+      setTimer(r, "introGuard", 30_000, () => {
+        trace(r, "intro-forced");
+        afterIntro(r); // never leave the guest muted if the signal does not come
+      });
       startHearing(r);
     },
-    [say, startHearing, trace],
+    [afterIntro, say, startHearing, trace],
   );
 
   /** Her one tool: she reports an answer, and the result is her next move with the full context. */
@@ -467,6 +494,7 @@ export function useGame() {
         return { output: { error: { message: "log_answer needs a verdict and the guest's words as the quote." } }, reply: true };
       }
       if (r.stage !== "interview") return { output: { ok: true, note: "The game is over." }, reply: false };
+      if (!r.introDone) return { output: { ok: true, note: "You are still introducing yourself. Ignore that: it is not an answer." }, reply: false };
       if (!r.userSpoke) return { output: { error: { message: "The guest has not answered yet. Stay silent and wait." } }, reply: false };
       // "Hello" / "Yeah" said over her opening is a greeting, not the answer to her first question.
       if (r.logged === 0 && GREETING.test(quote)) {
@@ -538,6 +566,7 @@ export function useGame() {
       setLiveText("");
       setPhase("briefing");
       setCallEnded(false);
+      setIntroDone(false);
       setPressedAt(Date.now());
 
       let game;
@@ -588,6 +617,8 @@ export function useGame() {
         hiddenAt: null,
         walkedOut: false,
         silences: 0,
+        introDone: false,
+        introTries: 0,
         speechPending: false,
         queued: null,
         beatBusy: false,
@@ -659,6 +690,7 @@ export function useGame() {
               }
               break;
             }
+            if (r.stage === "interview" && !r.introDone) break; // not an answer: she is still introducing herself
             if (event.isSpeaking) {
               fx.current.waitSince = null;
               if (r.avatarSpeaking) r.talkovers += 1;
@@ -710,6 +742,19 @@ export function useGame() {
           // The verdict and goodbye are finished: hang up so the call stops using the persona's time.
           if (r.stage === "done" && r.verdictHeard && event.reason === "completed") setTimer(r, "closeCall", 1500, () => void closeCall(r));
           if (r.outText.trim()) trace(r, "persona", { text: r.outText.trim(), reason: event.reason ?? null });
+          if (r.stage === "interview" && !r.introDone && r.outText.trim()) {
+            if (event.reason === "completed" && /mira/i.test(r.outText) && /suspect/i.test(r.outText)) {
+              afterIntro(r);
+            } else if (r.introTries < 2) {
+              // She was cut off or skipped it: say it again, from the top.
+              r.introTries += 1;
+              trace(r, "intro-retry", { reason: event.reason ?? null });
+              r.outText = "";
+              r.speechPending = false;
+              send(r, r.prompts.opening);
+              return;
+            }
+          }
           r.outText = "";
           return;
         }
@@ -846,6 +891,6 @@ export function useGame() {
 
   return {
     videoRef, audioRef, phase, card, cardVisible, board, result, problem, notice, speaking, endNote, startedAt,
-    exhibit, tells, hedgeTerms, heard, liveText, selfRef, fx, cameraOn, callEnded, pressedAt, holding, attachSelf, start, hangUp, reset, cardReady,
+    exhibit, tells, hedgeTerms, heard, liveText, selfRef, fx, cameraOn, callEnded, pressedAt, holding, introDone, attachSelf, start, hangUp, reset, cardReady,
   };
 }
