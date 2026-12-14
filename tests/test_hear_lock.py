@@ -62,7 +62,7 @@ def test_rapid_fire_round_and_her_hunch_and_the_case_charge():
         else:
             g.log_answer(None, "matches", "fine")
     rapid = [b for b in beats if b.kind == "ask" and b.rapid]
-    assert 1 <= len(rapid) <= 3 and rapid[0].say.startswith("Rapid fire.")
+    assert 1 <= len(rapid) <= 3 and rapid[0].say.startswith("I need a single word")
     traps = [b for b in beats if b.kind == "trap"]
     assert traps and traps[0].say.startswith("Something about")  # the shaky answer is what she leans on
 

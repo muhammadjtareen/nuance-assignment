@@ -429,7 +429,9 @@ class Game:
         for slot in self.order:
             if slot not in done:
                 rapid = RAPID_FROM <= len(done) < RAPID_TO
-                lead = ("Rapid fire. Short answers only. " if len(done) == RAPID_FROM else "Quick. ") if rapid else ""
+                lead = ""
+                if rapid:
+                    lead = "I need a single word from you on each of these. Nothing more. " if len(done) == RAPID_FROM else self._pick(f"rapid:{slot}", ["Just the answer. ", "One word. ", "Next. Short. ", "Faster. "])
                 if rapid:
                     self._rapid_on = True
                 return Beat("ask", slot, f"Ask the guest {FACTS[slot][0]}.", expected=self.case.facts[slot], say=lead + self.ask_words(slot), rapid=rapid)
