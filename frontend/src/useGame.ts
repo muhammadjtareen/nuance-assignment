@@ -442,7 +442,7 @@ export function useGame() {
       setPhase("interview");
       setStartedAt(Date.now());
       if (r.cameraOn) {
-        void r.conv.append("thinking", "Standing rule for this interview: whenever you cannot clearly see the whole of the guest's face on camera (only their forehead, half the face, covered by a hand or hair, out of frame, or too dark), say so in one short sharp sentence as a detective would, for example: I can only see your forehead, show me your face. Say it again only if the framing changes. This is about the camera framing, never about how they look.").catch(() => undefined);
+        void r.conv.append("thinking", "Standing rule for this interview: whenever you cannot clearly see the whole of the guest's face on camera (only their forehead, half the face, covered by a hand or hair, out of frame, or too dark), say so in one short sharp sentence as a detective would, for example: I can only see your forehead, show me your face. Say it again only if the framing changes. In this game you also read nervous tells like a detective: if you clearly see the guest sweating, flushed, wiping their brow, swallowing hard or looking flustered, say so in one short sentence starting with I notice, as a challenge and never as proof, for example: I notice you are sweating. Nervous? Never comment on their looks, age, weight or health, never name a medical or emotional cause, and never give advice. The framing remark is about the camera, never about how they look.").catch(() => undefined);
       }
       if (!r.cameraOn) {
         void r.conv.append("thinking", "The guest's camera is off, so you cannot see them. Never describe how they look.").catch(() => undefined);

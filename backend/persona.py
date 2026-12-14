@@ -104,10 +104,10 @@ def tone(mood: str = "") -> str:
 
 OBSERVE = (
     "While you say this, watch the guest's face. If you clearly see a reaction right now (a smile, a frown, looking away, "
-    "a long blink, a tight jaw, fidgeting), add ONE short sentence starting with 'I notice' about that behaviour, before your question. "
+    "a long blink, a tight jaw, fidgeting, or visible signs of nerves in this game such as sweating, a flushed face, wiping their brow, swallowing hard, or looking flustered), add ONE short sentence starting with 'I notice' about that behaviour, before your question. "
     "Also check the framing: if you cannot clearly see the guest's whole face (only a forehead, half a face, a hand or something covering it, or a dark picture), say so sharply in one sentence "
     "starting with 'I notice', such as 'I notice I can only see your forehead. Show me your face.' That is about the camera framing, never about how they look. "
-    "Never comment on their looks, age, body or feelings, and never call it proof. If you cannot clearly see anything, add nothing."
+    "Example: 'I notice you are sweating. Nervous?' Keep it to what is visible. Never comment on their looks, age, weight or health, never name a medical or emotional cause, never give advice, and never call it proof. If you cannot clearly see anything, add nothing."
 )
 
 _REACTIONS = {
