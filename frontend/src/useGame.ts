@@ -102,6 +102,7 @@ export function useGame() {
   const [callEnded, setCallEnded] = useState(false);
   const [holding, setHolding] = useState(false);
   const [introDone, setIntroDone] = useState(false);
+  const [noticed, setNoticed] = useState<string[]>([]);
   const [pressedAt, setPressedAt] = useState<number | null>(null);
 
   const [phase, setPhase] = useState<Phase>("idle");
@@ -577,6 +578,7 @@ export function useGame() {
       setPhase("briefing");
       setCallEnded(false);
       setIntroDone(false);
+      setNoticed([]);
       setPressedAt(Date.now());
 
       let game;
@@ -752,6 +754,11 @@ export function useGame() {
           // The verdict and goodbye are finished: hang up so the call stops using the persona's time.
           if (r.stage === "done" && r.verdictHeard && event.reason === "completed") setTimer(r, "closeCall", 1500, () => void closeCall(r));
           if (r.outText.trim()) trace(r, "persona", { text: r.outText.trim(), reason: event.reason ?? null });
+          // What she said she saw on the guest's face, in her own words, for the end screen.
+          for (const m of r.outText.match(/I notice[^.?!]*[.?!]?|I can only see[^.?!]*[.?!]?|I can see you now[^.?!]*[.?!]?/gi) ?? []) {
+            const line = m.trim().slice(0, 140);
+            setNoticed((prev) => (prev.includes(line) || prev.length >= 6 ? prev : [...prev, line]));
+          }
           if (r.stage === "interview" && !r.introDone && r.outText.trim()) {
             if (event.reason === "completed" && /mira/i.test(r.outText) && /suspect/i.test(r.outText)) {
               afterIntro(r);
@@ -912,6 +919,6 @@ export function useGame() {
 
   return {
     videoRef, audioRef, phase, card, cardVisible, board, result, problem, notice, speaking, endNote, startedAt,
-    exhibit, tells, hedgeTerms, heard, liveText, selfRef, fx, cameraOn, callEnded, pressedAt, holding, introDone, attachSelf, start, hangUp, reset, cardReady,
+    exhibit, tells, hedgeTerms, heard, liveText, selfRef, fx, cameraOn, callEnded, pressedAt, holding, introDone, noticed, attachSelf, start, hangUp, reset, cardReady,
   };
 }

@@ -367,3 +367,4 @@ text.sk-ink--ok, text.sk-ink--bad, text.sk-ink--meh, text.sk-ink--ghost { stroke
 .cover--welcome { text-align: center; padding-top: 28px; padding-bottom: 28px; }
 .cover--welcome .actions { justify-content: center; }
 .linklike { background: none; border: 0; padding: 0; color: var(--stamp-red); text-decoration: underline; cursor: pointer; font: inherit; }
+.gave ul { margin: 4px 0 10px; padding-left: 20px; } .gave__face { font-style: italic; }

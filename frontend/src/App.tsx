@@ -156,7 +156,32 @@ function Reveal({ card, evidence }: { card: Card; evidence: Entry[] }) {
   );
 }
 
-function Verdict({ result, note, card, onAgain }: { result: Result | null; note: string | null; card: Card | null; onAgain: () => void }) {
+/** What gave you away: the tells we measured, and what she said she saw on your face. */
+function GaveAway({ result, noticed }: { result: Result; noticed: string[] }) {
+  const t = result.tells;
+  const rows: string[] = [];
+  for (const r of result.revisions) rows.push(`You changed ${r.label}: ${r.versions.join(" → ")}.`);
+  for (const e of result.evidence) if (e.kind === "ask" && e.verdict === "contradicts") rows.push(`What you said about ${e.label} did not match the record.`);
+  for (const e of result.evidence) if (e.kind === "trap" && e.verdict === "contradicts") rows.push(e.claim_true ? `You denied something true about ${e.label}.` : `You agreed with a bluff about ${e.label}.`);
+  if (result.hesitations && result.hesitations.count > 0) rows.push(`You took more than four seconds to start answering ${result.hesitations.count} time${result.hesitations.count === 1 ? "" : "s"}.`);
+  if (t && t.hedges >= 2) rows.push(`You hedged ${t.hedges} times${Object.keys(t.hedge_terms).length ? ` (${Object.keys(t.hedge_terms).slice(0, 2).join(", ")})` : ""}.`);
+  if (t && t.fillers + t.restarts >= 4) rows.push(`${t.fillers} ums and uhs and ${t.restarts} restarts.`);
+  if (!rows.length && !noticed.length) return null;
+  return (
+    <section className="gave" aria-label="What gave you away">
+      <h3 className="evidence-title">What gave you away</h3>
+      {noticed.length > 0 && (
+        <>
+          <p className="small">What she said she saw on your face:</p>
+          <ul>{noticed.map((n, i) => <li key={i} className="gave__face">“{n}”</li>)}</ul>
+        </>
+      )}
+      {rows.length > 0 && <ul>{rows.map((r, i) => <li key={i}>{r}</li>)}</ul>}
+    </section>
+  );
+}
+
+function Verdict({ result, note, card, noticed, onAgain }: { result: Result | null; note: string | null; card: Card | null; noticed: string[]; onAgain: () => void }) {
   if (!result || result.score === null || !result.outcome) {
     return (
       <div className="panel">
@@ -186,6 +211,7 @@ function Verdict({ result, note, card, onAgain }: { result: Result | null; note:
       <p className="verdict-line">{result.statement}</p>
       {result.summary && <p className="verdict-summary">{result.summary}</p>}
       {card && <Reveal card={card} evidence={result.evidence} />}
+      <GaveAway result={result} noticed={noticed} />
       <ScorecardPanel card={result.scorecard} />
       {(result.moments?.best || result.moments?.worst) && (
         <div className="moments">
@@ -483,7 +509,7 @@ export function App() {
             </div>
           )}
 
-          {(g.phase === "verdict" || g.phase === "ended") && <Verdict result={g.result} note={g.endNote} card={g.card} onAgain={() => void g.start()} />}
+          {(g.phase === "verdict" || g.phase === "ended") && <Verdict result={g.result} note={g.endNote} card={g.card} noticed={g.noticed} onAgain={() => void g.start()} />}
 
           {g.phase === "error" && g.problem && (
             <ProblemPanel problem={g.problem} onRetry={() => void g.start()} onNoCamera={() => void g.start({ camera: false })} />
