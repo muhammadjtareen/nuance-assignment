@@ -728,7 +728,14 @@ class Game:
             from . import hear
 
             pin = hear.parse(quote, self.case).get(beat.slot)
-            return pin["verdict"] if pin else verdict
+            if pin:
+                return pin["verdict"]
+            if verdict == "matches" and beat.slot in hear.KEYWORDS:
+                # These answers come from a closed list, and the true one was not named. The model said "matches" to
+                # "my friend Raul" for "your colleague Hugo": a specific answer that is not the true one is wrong;
+                # a vague one ("my friend", "some food") is simply unclear.
+                return "unclear" if _VAGUE.search(quote) else "contradicts"
+            return verdict
         if beat.slot == "derived:at_incident":
             expected = beat.expected or ""
             if expected.startswith("already on the way home"):

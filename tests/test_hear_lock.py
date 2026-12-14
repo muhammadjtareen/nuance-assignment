@@ -4,6 +4,17 @@ from backend.hear import find_times, format_clock, parse_for
 T0 = 1000.0
 
 
+def _q(g, b, prefix=""):
+    """A truthful, plain quote for whatever she just asked (the engine now checks closed-list answers itself)."""
+    from backend.hear import KEYWORDS
+
+    if b.kind == "trap":
+        return "yes, that is right" if b.claim_true else "no, that is not right"
+    if b.kind == "ask" and b.slot in KEYWORDS:
+        return f"{prefix}{KEYWORDS[b.slot][g.case.facts[b.slot]][0]}".strip()
+    return f"{prefix}fine".strip()
+
+
 def _game():
     return Game(generate_case(5), T0)
 
@@ -58,9 +69,9 @@ def test_rapid_fire_round_and_her_hunch_and_the_case_charge():
         if b.kind == "trap":
             g.log_answer(None, "matches", "yes, that is right" if b.claim_true else "no, that is not right")
         elif b.kind == "ask":
-            g.log_answer(None, "matches", "um, uh, I guess so" if len(g.entries) == 1 else "fine")
+            g.log_answer(None, "matches", _q(g, b, "um, uh, I guess so " if len(g.entries) == 1 else ""))
         else:
-            g.log_answer(None, "matches", "fine")
+            g.log_answer(None, "matches", _q(g, b))
     rapid = [b for b in beats if b.kind == "ask" and b.rapid]
     assert 1 <= len(rapid) <= 3 and rapid[0].say.startswith("I need a single word")
     traps = [b for b in beats if b.kind == "trap"]
@@ -77,7 +88,7 @@ def test_rapid_fire_round_runs_back_to_back_even_after_a_mistake():
         kinds.append((b.kind, b.rapid))
         if b.kind == "ask":
             # the third question is answered wrongly: a confrontation must wait for the end of the round
-            g.log_answer(None, "contradicts" if len([k for k in kinds if k[0] == "ask"]) == 3 else "matches", "something")
+            g.log_answer(None, "contradicts" if len([k for k in kinds if k[0] == "ask"]) == 3 else "matches", _q(g, b))
         else:
             g.log_answer(None, "matches", "no, that is not right")
     rapid_idx = [i for i, k in enumerate(kinds) if k == ("ask", True)]
@@ -117,7 +128,7 @@ def test_a_vague_answer_in_the_rapid_round_is_not_asked_twice():
         b = g.next_beat(T0)
         if b.kind == "ask" and b.rapid:
             break
-        g.log_answer(None, "matches", "yes, that is right" if b.claim_true else "no, that is not right" if b.kind == "trap" else "fine")
+        g.log_answer(None, "matches", _q(g, b))
     assert b.rapid
     entry = g.log_answer(None, "unclear", "normal food")
     assert entry is not None and entry.verdict == "unclear"  # recorded; no "I'll ask again"
@@ -181,7 +192,7 @@ def _played_game(face):
         if b.kind in ("trap",):
             g.log_answer(None, "matches", "yes, that is right" if b.claim_true else "no, that is not right")
         else:
-            g.log_answer(None, "matches", "fine")
+            g.log_answer(None, "matches", _q(g, b))
     g.set_tells({"hedges": 0, "hedge_terms": {}, "restarts": 0, "fillers": 0, "avg_turn_words": 9.0, "words": 90, "wpm": 140, "long_pauses": 0, "longest_pause_ms": None, "talkovers": 0, "connectors": 2, "reasons": 1, "sensory": 2, "specifics": 3, "answers": 6})
     if face is not None:
         asked = [e.slot for e in g.entries if e.kind == "ask"]
@@ -199,7 +210,7 @@ def test_a_face_only_gives_you_away_when_the_answer_was_wrong():
             if b.kind == "trap":
                 g.log_answer(None, "matches", "yes, that is right" if b.claim_true else "no, that is not right")
             else:
-                g.log_answer(None, "contradicts" if (b.kind == "ask" and n in (0, 2)) else "matches", "fine")
+                g.log_answer(None, "contradicts" if (b.kind == "ask" and n in (0, 2)) else "matches", _q(g, b))
         g.set_tells({"hedges": 0, "hedge_terms": {}, "restarts": 0, "fillers": 0, "avg_turn_words": 9.0, "words": 90, "wpm": 140, "long_pauses": 0, "longest_pause_ms": None, "talkovers": 0, "connectors": 2, "reasons": 1, "sensory": 2, "specifics": 3, "answers": 6})
         wrong = {e.slot for e in g.entries if e.verdict == "contradicts"}
         right = {e.slot for e in g.entries if e.verdict == "matches" and e.slot in FACTS_SLOTS} - wrong
@@ -247,3 +258,36 @@ def test_a_calm_answer_is_not_asked_again():
     g.log_answer(None, "matches", "I got there at seven thirty five", 1200)
     assert g.note_tells(1200, "I got there at seven thirty five", []) == 0
     assert g.next_beat(T0).kind != "again"
+
+
+def _reach(g, slot):
+    """Play truthfully until she asks about `slot`."""
+    for _ in range(14):
+        b = g.next_beat(T0)
+        assert b.kind != "wrap", f"never asked about {slot}"
+        if b.kind == "ask" and b.slot == slot:
+            return b
+        g.log_answer(None, "matches", _q(g, b))
+    raise AssertionError("did not reach the question")
+
+
+def test_a_specific_answer_that_is_not_the_true_one_is_never_marked_right():
+    g = Game(generate_case(5), T0)
+    _reach(g, "where")
+    e = g.log_answer(None, "matches", "I was at the swimming pool")  # the model got it wrong; the engine must not
+    assert e.verdict == "contradicts"
+
+
+def test_a_vague_answer_is_unclear_not_right_or_wrong():
+    g = Game(generate_case(5), T0)
+    _reach(g, "where")
+    assert g.log_answer(None, "matches", "I was at the place") is None  # unclear: she asks once more
+
+
+def test_the_true_answer_in_other_words_still_counts():
+    from backend.hear import KEYWORDS
+
+    g = Game(generate_case(5), T0)
+    _reach(g, "where")
+    word = KEYWORDS["where"][g.case.facts["where"]][0]
+    assert g.log_answer(None, "contradicts", f"it was the {word}").verdict == "matches"  # even if the model slipped

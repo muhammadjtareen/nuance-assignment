@@ -34,6 +34,17 @@ def say(slot, value):
     return f" It was {KEYWORDS[slot][value][0]}."
 
 
+def true_quote(gid, beat):
+    """The plain words that name the true answer (closed-list answers are checked by the engine, not taken on trust)."""
+    from backend import main
+    from backend.hear import KEYWORDS
+
+    game = main.store.get(gid)
+    if beat["kind"] == "ask" and beat.get("slot") in KEYWORDS:
+        return KEYWORDS[beat["slot"]][game.case.facts[beat["slot"]]][0]
+    return "fair enough"
+
+
 def report(gid, slot, verdict="matches", quote="fair enough", latency=800):
     return client.post(f"/api/game/{gid}/answer", json={"slot": slot, "verdict": verdict, "quote": quote, "latency_ms": latency})
 
@@ -116,7 +127,7 @@ def test_a_full_game_run_entirely_through_her_reports_ends_in_a_verdict():
     gid, body = new_game()
     beat, said = body["first"], "I got there. It was fine."
     for _ in range(20):
-        out = report(gid, beat["slot"], quote="yes, that is right" if beat.get("claim_true") else "no, that is not right" if beat["kind"] == "trap" else "fair enough").json()
+        out = report(gid, beat["slot"], quote="yes, that is right" if beat.get("claim_true") else "no, that is not right" if beat["kind"] == "trap" else true_quote(gid, beat)).json()
         beat = out["beat"]
         if beat["kind"] == "wrap":
             assert out["next"] is None
