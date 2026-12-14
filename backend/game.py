@@ -450,6 +450,10 @@ class Game:
     def _playback(self, slot: str, rng: random.Random) -> Beat | None:
         """She reads their own earlier words back and asks if they stand by them (they were right, so standing by them is right)."""
         e = self._resolved().get(slot)
+        if e is not None and self.entries and self.entries[-1] is e:
+            return None  # never read back what they said a moment ago
+        if slot in self._nitpicked:
+            return None  # she has just picked at this answer: reading it back too would be a stutter
         if e is None or e.verdict != "matches" or e.volunteered or not (8 <= len(e.quote) <= 70) or self._shaky(e) > 0 or rng.random() > 0.45:
             return None
         text = f'Earlier you said: "{e.quote.strip(" .")}".'

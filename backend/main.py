@@ -295,8 +295,8 @@ async def game_answer(game_id: str, body: Answer):
     observe = beat["kind"] in ("confront", "trap", "revision") or random.Random(f"{game.case.seed}:look:{len(entries)}").random() < 0.5
     if len(entries) == 1:
         observe = True  # an early look, so a hidden or badly framed face is noticed straight away
-    if beat.get("rapid"):
-        observe = False  # the rapid-fire round is quick: no extra remarks between questions
+    if beat.get("rapid") or (beat.get("exhibit") or {}).get("kind") == "Your own words":
+        observe = False  # no extra remarks in the rapid round, or around her reading their own words back (it only repeats it)
     nxt = None if beat["kind"] == "wrap" else persona.turn_result(beat, notes, entries, game.revisions(), game.mood, observe, game.said())
     debuglog.write(game_id, "server", "answer", {**body.model_dump(), "next": beat, "result": nxt})
     return {"ok": True, "board": game.board(now), "beat": beat, "next": nxt, "heard": list(game.heard.values())}

@@ -479,6 +479,9 @@ export function useGame() {
       // talk over her she says it again, and answers given before the intro is done are not scored. The flag flips
       // only when the API says the reply finished (`session.output_audio.done`, completed) and she named herself.
       r.introDone = false;
+      // She enters the room now: listen again, and she may speak.
+      void r.conv.sendInterfaceEvent({ type: "session.input_audio.unmute" }).catch(() => undefined);
+      void r.conv.sendInterfaceEvent({ type: "session.floor.release" }).catch(() => undefined);
       void r.conv.append("thinking", "intro_done = false. Your first words must introduce yourself: you are Detective Mira, an AI character, you are investigating a case tonight, and the guest is your prime suspect. Say that before anything else. Do not ask a question until you have done that.").catch(() => undefined);
       say(r, r.prompts.intro);
       setTimer(r, "introGuard", 30_000, () => {
@@ -804,6 +807,13 @@ export function useGame() {
         trace(r, "iface", { type, ...JSON.parse(JSON.stringify(event, (_k, v) => (typeof v === "string" ? v.slice(0, 200) : v))) });
         if (type === "session.started") {
           r.started = true;
+          // She is connected but not "in the room" yet (the guest is memorising the card): she must neither speak nor
+          // listen until the interview starts. (Nuance: send nothing before session.started; a floor hold keeps her quiet,
+          // and a muted microphone is heard as silence.)
+          if (r.stage === "waiting") {
+            void r.conv.sendInterfaceEvent({ type: "session.floor.hold", reason: "The guest is still learning their alibi. Stay silent until told to begin." }).catch(() => undefined);
+            void r.conv.sendInterfaceEvent({ type: "session.input_audio.mute" }).catch(() => undefined);
+          }
           maybeOpen(r);
         }
       });
