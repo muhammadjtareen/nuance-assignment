@@ -108,7 +108,7 @@ export function SuspectFeed({ videoRef, cameraOn }: { videoRef: React.RefObject<
     <figure className="cctv">
       <video ref={videoRef} autoPlay playsInline muted className={cameraOn ? "on" : ""} />
       <div className="cctv__scan" aria-hidden="true" />
-      {!cameraOn && <div className="cctv__off">NO SIGNAL<small>camera is off</small></div>}
+      {!cameraOn && <div className="cctv__off">NO SIGNAL<small>camera is off: a red flag</small></div>}
       <figcaption><span className="cctv__rec">● REC</span> CAM 2 · SUSPECT</figcaption>
     </figure>
   );

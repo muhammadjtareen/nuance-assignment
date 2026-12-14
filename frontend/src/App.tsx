@@ -1,10 +1,12 @@
 import { Component, Suspense, lazy, useEffect, useRef, useState, type ReactNode } from "react";
-import { CARD_MS, useGame } from "./useGame";
+import { CARD_MS, CUTOFF_MS, useGame } from "./useGame";
 import type { Card, Entry, Exhibit, Problem, Result, Scorecard, Tells } from "./api";
 import { Timeline } from "./Timeline";
 import { Sketch } from "./Sketch";
 import { Gauge, Polygraph, Slam, SuspectFeed, Waveform } from "./Visuals";
 import { suspicion } from "./fx";
+import { CAMERA_REQUIRED, DeviceCheck } from "./Gate";
+import { initSound, setMuted, sfx } from "./sound";
 
 // tldraw is large, so it loads only when the interview starts, and any failure falls back to the SVG map.
 const Whiteboard = lazy(() => import("./Whiteboard"));
@@ -99,7 +101,7 @@ function ProblemPanel({ problem, onRetry, onNoCamera }: { problem: Problem; onRe
             {left > 0 ? `Try again in ${left}s` : "Try again"}
           </button>
         )}
-        {problem.noCamera && <button className="btn btn--quiet" onClick={onNoCamera}>Continue without camera</button>}
+        {problem.noCamera && !CAMERA_REQUIRED && <button className="btn btn--quiet" onClick={onNoCamera}>Continue without camera</button>}
       </div>
     </div>
   );
@@ -122,6 +124,7 @@ function ScorecardPanel({ card }: { card: Scorecard }) {
     <section className="scorecard" aria-label="How you did">
       <Rating big label="How well you answered" rating={card.answers} />
       <div className="scorecard__grid">
+        <Rating label="How compelling your story was" rating={card.story ?? null} note={card.story ? `${card.story.connectors ?? 0} sequence words, ${card.story.reasons ?? 0} reasons, ${card.story.vivid ?? 0} vivid details` : undefined} />
         <Rating label="Detail" rating={card.detail} note={card.detail ? `${card.detail.words_per_answer ?? "?"} words an answer, ${card.detail.volunteered} offered unasked` : undefined} />
         <Rating label="Ums, uhs and restarts" rating={f} note={f ? `${f.fillers ?? 0} fillers, ${f.restarts ?? 0} restarts` : undefined} />
         <Rating label="How convincing" rating={card.convincing} />
@@ -131,7 +134,29 @@ function ScorecardPanel({ card }: { card: Scorecard }) {
   );
 }
 
-function Verdict({ result, note, onAgain }: { result: Result | null; note: string | null; onAgain: () => void }) {
+/** Your story against the record, one fact at a time. */
+function Reveal({ card, evidence }: { card: Card; evidence: Entry[] }) {
+  return (
+    <section className="reveal" aria-label="Your story against the record">
+      <h3 className="evidence-title">Your story against the record</h3>
+      <ol>
+        {card.facts.map((f, i) => {
+          const e = evidence.find((x) => x.slot === f.id && x.kind === "ask");
+          const tone = !e ? "none" : e.verdict === "matches" ? "ok" : e.verdict === "contradicts" ? "bad" : "meh";
+          return (
+            <li key={f.id} className={`reveal__row reveal__row--${tone}`} style={{ animationDelay: `${0.25 + i * 0.28}s` }}>
+              <span className="reveal__record"><small>The record</small>{f.text}</span>
+              <span className="reveal__said"><small>You</small>{e ? `“${e.quote}”` : "She never asked"}</span>
+              <b aria-label={tone === "ok" ? "Matches" : tone === "bad" ? "Wrong" : tone === "meh" ? "Unclear" : "Not asked"}>{tone === "ok" ? "✓" : tone === "bad" ? "✗" : tone === "meh" ? "?" : "–"}</b>
+            </li>
+          );
+        })}
+      </ol>
+    </section>
+  );
+}
+
+function Verdict({ result, note, card, onAgain }: { result: Result | null; note: string | null; card: Card | null; onAgain: () => void }) {
   if (!result || result.score === null || !result.outcome) {
     return (
       <div className="panel">
@@ -160,6 +185,7 @@ function Verdict({ result, note, onAgain }: { result: Result | null; note: strin
       {result.rank && <p className="rank">Your title: <b>{result.rank}</b></p>}
       <p className="verdict-line">{result.statement}</p>
       {result.summary && <p className="verdict-summary">{result.summary}</p>}
+      {card && <Reveal card={card} evidence={result.evidence} />}
       <ScorecardPanel card={result.scorecard} />
       {(result.moments?.best || result.moments?.worst) && (
         <div className="moments">
@@ -238,7 +264,9 @@ export function App() {
       const e = g.board.entries[nEntries - 1];
       if (e.kind !== "ask" || e.verdict !== "matches") {
         const s = VERDICT_STAMP[e.verdict];
-        const text = e.kind === "trap" ? (e.claim_true ? "She was telling the truth" : "She was bluffing") : s.text;
+        const own = e.shown?.startsWith("Earlier you said");
+        const text = own ? (e.verdict === "matches" ? "You stood by it" : "You backed down") : e.kind === "trap" ? (e.claim_true ? "She was telling the truth" : "She was bluffing") : s.text;
+        sfx.stamp(s.tone as "ok" | "bad" | "meh");
         setSlam((p) => ({ id: p.id + 1, tone: s.tone as "ok" | "bad" | "meh", text }));
       }
     }
@@ -264,27 +292,57 @@ export function App() {
     return () => cancelAnimationFrame(raf);
   }, [g.fx, g.phase]);
 
+  // The rapid-fire bar: it starts only once she has been quiet for a moment after asking, never while she talks,
+  // and it goes away as soon as you start to answer.
   const [rapid, setRapid] = useState<{ slot: string; key: number } | null>(null);
-  const spoke = useRef<string | null>(null);
   const pendingSlot = g.board?.pending?.rapid ? g.board.pending.slot : null;
+  const askedRapid = useRef<string | null>(null);
   useEffect(() => {
     if (!pendingSlot) {
       setRapid(null);
-      spoke.current = null;
+      askedRapid.current = null;
       return;
     }
-    if (g.speaking === "avatar") spoke.current = pendingSlot;
-    else if (spoke.current === pendingSlot && g.speaking === null) {
-      spoke.current = null;
-      setRapid({ slot: pendingSlot, key: Date.now() });
+    if (g.speaking === "avatar") {
+      askedRapid.current = pendingSlot;
+      setRapid(null);
+      return;
     }
+    if (g.speaking === "user") {
+      askedRapid.current = null;
+      setRapid(null);
+      return;
+    }
+    if (askedRapid.current !== pendingSlot) return;
+    const id = window.setTimeout(() => {
+      askedRapid.current = null;
+      setRapid({ slot: pendingSlot, key: Date.now() });
+    }, 700);
+    return () => window.clearTimeout(id);
   }, [pendingSlot, g.speaking]);
 
-  const elapsed = g.startedAt ? Math.floor((now - g.startedAt) / 1000) : 0;
+  const elapsed = g.pressedAt ? Math.floor((now - g.pressedAt) / 1000) : 0; // from pressing Start, like the brief's clock
+  const left = Math.max(0, Math.round(CUTOFF_MS / 1000) - elapsed);
   const pending = g.board?.pending ?? null;
   const entries = g.board?.entries ?? [];
   const asked = entries.filter((e) => e.kind === "ask");
   const hard = entries.filter((e) => e.kind !== "ask");
+  const [sound, setSound] = useState(true);
+  useEffect(() => setMuted(!sound), [sound]);
+  useEffect(() => {
+    if (g.phase === "briefing") initSound();
+    if (g.phase === "interview") sfx.record();
+    if (g.phase !== "interview") sfx.tension(null);
+    if (g.phase === "verdict" && g.result?.outcome) sfx.verdict(g.result.outcome === "cleared");
+  }, [g.phase, g.result?.outcome]);
+  const level = suspicion(entries, 0) / 100;
+  useEffect(() => {
+    if (g.phase === "interview") sfx.tension(level);
+  }, [level, g.phase]);
+
+  useEffect(() => {
+    if (g.phase === "interview" && left <= 60 && left > 0) sfx.tick(left <= 15);
+  }, [left, g.phase]);
 
   const status =
     g.phase === "briefing" && !g.cardVisible ? "Taking her seat…" :
@@ -305,10 +363,11 @@ export function App() {
           <h1>The Perfect Alibi</h1>
         </div>
         <div className="plaque__right">
+          <button className="btn btn--quiet" aria-pressed={!sound} onClick={() => { initSound(); setSound((v) => !v); }}>{sound ? "Sound on" : "Sound off"}</button>
           {inRoom && <span className="rec"><i className={g.phase === "interview" ? "on" : ""} />REC</span>}
           {g.phase === "interview" && (
-            <span className={`clock ${elapsed >= 240 ? "clock--low" : ""}`} aria-label={elapsed <= 300 ? "Time left in custody" : "Overtime"}>
-              <small>{elapsed <= 300 ? "Custody clock" : "Overtime"}</small> {elapsed <= 300 ? clock(300 - elapsed) : `+${clock(elapsed - 300)}`}
+            <span className={`clock ${left <= 60 ? "clock--low" : ""}`} aria-label="Time left before she has to leave">
+              <small>She leaves in</small> {clock(left)}
             </span>
           )}
           {(g.phase === "interview" || g.phase === "briefing") && <button className="btn btn--quiet" onClick={() => void g.hangUp()}>Walk out</button>}
@@ -318,11 +377,12 @@ export function App() {
       <main className="scene">
         <section className="mirror" aria-label="Detective Mira behind the glass">
           <div className="mirror__frame">
-            <video ref={g.videoRef} autoPlay playsInline className={seated ? "on" : ""} />
+            <video ref={g.videoRef} autoPlay playsInline className={seated && !g.callEnded ? "on" : ""} />
             <audio ref={g.audioRef} autoPlay />
             <div className="mirror__glare" aria-hidden="true" />
             {seated && <div className="mirror__voice"><Waveform read={() => g.fx.current.avatar()} color="#f3d58b" label="Detective Mira's voice" /></div>}
             <Slam id={slam.id} tone={slam.tone} text={slam.text} />
+            {g.callEnded && <div className="mirror__empty"><span>Mira has left the room.</span><small>The interview is over.</small></div>}
             {!seated && (
               <div className="mirror__empty"><span>The glass is dark.</span><small>{g.phase === "briefing" ? "Detective Mira is on her way in. Learn your evening." : "Someone is on the other side."}</small></div>
             )}
@@ -348,14 +408,14 @@ export function App() {
               <h2 className="panel__title">Something small has gone missing, and you were the last one seen nearby.</h2>
               <p>You have an alibi. You'll get {CARD_MS / 1000} seconds to learn it, and then Detective Mira will question you out loud. She leads, she doesn't let up, and she has the record in front of her.</p>
               <ul className="rules">
-                <li>Answer fast, in your own words.</li>
+                <li>Answer fast, in your own words: about 20 seconds is plenty. She has another meeting at the five-minute mark.</li>
                 <li>Get something wrong and she puts the record in front of you.</li>
                 <li>Change your story and she quotes you back to yourself.</li>
                 <li>Ums, long pauses and hedging are counted.</li>
                 <li>At the end you're scored on how well you answered, your detail, and how convincing you were. 85 or more and you walk.</li>
               </ul>
-              <p className="small">Needs your microphone. Your camera is optional, and she may comment on what she sees. About five minutes.</p>
-              <div className="actions"><button className="btn" onClick={() => void g.start()}>Take a seat</button></div>
+              <p className="small">Needs your microphone. Your camera is optional, but she may comment on what she sees, or on what she can't. About five minutes.</p>
+              <DeviceCheck onStart={(camera) => void g.start({ camera })} />
             </div>
           )}
 
@@ -376,8 +436,8 @@ export function App() {
           {g.phase === "interview" && g.card && (
             <div className="board">
               <Gauge value={suspicion(entries, 0)} />
-              {rapid && pendingSlot === rapid.slot && g.speaking !== "user" && (
-                <div className="rapid" key={rapid.key} role="timer" aria-label="Rapid fire: answer within four seconds"><b>Rapid fire</b><div><i /></div></div>
+              {rapid && pendingSlot === rapid.slot && g.speaking === null && (
+                <div className="rapid" key={rapid.key} role="timer" aria-label="Rapid fire: answer quickly"><b>Rapid fire</b><div><i /></div></div>
               )}
               <Fallback fallback={<Sketch card={g.card} pins={g.heard} statement={asked} />}>
                 <Suspense fallback={<Sketch card={g.card} pins={g.heard} statement={asked} />}>
@@ -396,7 +456,7 @@ export function App() {
               <div className="cards">
                 {[...entries].reverse().map((e, i) => (
                   <div className="tag" key={`${e.slot}-${i}`}>
-                    <div className="tag__row"><span className="tag__label">{e.label}</span><Stamp verdict={e.verdict} />{e.kind === "trap" && <span className="chip">{e.claim_true ? "true claim" : "bluff"}</span>}</div>
+                    <div className="tag__row"><span className="tag__label">{e.label}</span><Stamp verdict={e.verdict} />{e.kind === "trap" && <span className="chip">{e.shown?.startsWith("Earlier you said") ? "your words" : e.claim_true ? "true claim" : "bluff"}</span>}</div>
                     {e.shown && <small className="shown">Shown: {e.shown}</small>}
                     <q>{e.quote}</q>
                   </div>
@@ -405,7 +465,7 @@ export function App() {
             </div>
           )}
 
-          {(g.phase === "verdict" || g.phase === "ended") && <Verdict result={g.result} note={g.endNote} onAgain={() => void g.start()} />}
+          {(g.phase === "verdict" || g.phase === "ended") && <Verdict result={g.result} note={g.endNote} card={g.card} onAgain={() => void g.start()} />}
 
           {g.phase === "error" && g.problem && (
             <ProblemPanel problem={g.problem} onRetry={() => void g.start()} onNoCamera={() => void g.start({ camera: false })} />

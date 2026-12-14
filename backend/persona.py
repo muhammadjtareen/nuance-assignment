@@ -129,6 +129,7 @@ _LOG_RULES = {
     "confront": "matches if they accept the record or correct themselves to the true value; contradicts if they stick to a different story or invent an excuse that keeps the wrong value",
     "trap": "matches if they reject the claim or give the true value; contradicts if they agree with the claim",
     "trap_true": "this claim is TRUE: matches if they agree with it; contradicts if they deny it or give a different value",
+    "nitpick": "this is only a demand for a more exact version of what they said: report matches whatever they say",
     "probe": "this is only a remark about how they are speaking, not part of the case: report matches whatever they say",
     "revision": "matches if they explain and settle on the true value, or admit the mix-up and give the true value; contradicts if they keep changing the story or settle on a wrong one",
 }
@@ -141,20 +142,22 @@ def reaction_note(kind: str | None, verdict: str | None) -> str | None:
     return f"react in a few words: {note}" if note else None
 
 
-def context_block(entries: list[dict], revisions: list[dict] | None = None) -> str:
+def context_block(entries: list[dict], revisions: list[dict] | None = None, said: list[str] | None = None) -> str:
     """What has been established and asked so far, so she never repeats and can refer back."""
-    if not entries and not revisions:
+    if not entries and not revisions and not said:
         return ""
     lines = [f'- {e["label"]}: they said "{str(e["quote"])[:100]}" ({_MARK.get(e["verdict"], e["verdict"])})' for e in entries[-10:]]
     asked = "; ".join(dict.fromkeys(e["label"] for e in entries))
     out = "Established so far:\n" + "\n".join(lines) + f"\nAlready asked, never ask again: {asked}."
+    if said:
+        out += "\nWhat you (the detective) have already said, in order, so you stay consistent and never repeat yourself:\n" + "\n".join(f"- {t[:140]}" for t in said[-6:])
     changes = [f'- {r["label"]}: first "{r["previous"][-1]}", now "{r["value"]}"' for r in (revisions or [])]
     if changes:
         out += "\nThey have CHANGED their story (you may use this against them):\n" + "\n".join(changes)
     return out
 
 
-def turn_result(beat: dict, notes: list[str], entries: list[dict], revisions: list[dict] | None = None, mood: str = "", observe: bool = False) -> dict:
+def turn_result(beat: dict, notes: list[str], entries: list[dict], revisions: list[dict] | None = None, mood: str = "", observe: bool = False, said: list[str] | None = None) -> dict:
     """The tool result: her next move as exact words, how to judge the answer to it, and her memory."""
     kind = beat["kind"]
     remark = [n for n in notes if not n.startswith("react")]
@@ -172,7 +175,7 @@ def turn_result(beat: dict, notes: list[str], entries: list[dict], revisions: li
     }
     if observe:
         out["observe"] = OBSERVE
-    memory = context_block(entries, revisions)
+    memory = context_block(entries, revisions, said)
     if memory:
         out["memory"] = memory
     return out
@@ -223,9 +226,29 @@ def nudge_prompt() -> str:
     return "The guest has just answered. Do not speak yet. Your first action is to call log_answer."
 
 
+# What she says after the verdict, then she is gone. (No numbers, no instructions to the player.)
+GOODBYES = {
+    "cleared": "This time you are not a suspect anymore. I will still follow up if I need anything, and I know where to find you. Goodbye.",
+    "charged": "That is all for tonight. I will be in touch, so do not go far. Goodbye.",
+}
+
+# The five minutes are up (or the page is out of time): she cuts in, whoever is talking, and leaves for another meeting.
+CUTOFFS = {
+    "cleared": "I have to go, I have another meeting. But this is good. I have all the information I need, and you are no longer a suspect. I will only follow up if I need anything. Goodbye.",
+    "charged": "I have to go, I have another meeting. But this is good. I have all the information I need, and I think you are still a suspect. I have your details, and I will be in touch to schedule a follow-up. Goodbye.",
+}
+
+
 def wrap_prompt(result: dict) -> str:
-    whole = f"{result['statement']} {result.get('summary', '')}".strip()
+    """The verdict, spoken: the statement and a goodbye. (The written summary stays on screen, to keep this short.)"""
+    bye = GOODBYES.get(result.get("outcome") or "", "That is all for tonight. Goodbye.")
+    whole = f"{result['statement']} {bye}".strip()
     return (
-        f"The questioning is over. Pass judgement by saying, word for word, this whole statement: \"{whole}\" "
-        f"Then stop. {TONE}"
+        f"The questioning is over. Pass judgement by saying, word for word, all of this, then stop: \"{whole}\" "
+        f"This is your goodbye, so do not ask anything. {TONE}"
     )
+
+
+def cutoff_prompt(result: dict) -> str:
+    line = CUTOFFS.get(result.get("outcome") or "", CUTOFFS["charged"])
+    return f"Time is up. Cut in now and say, word for word, then stop: \"{line}\" Do not ask anything. {TONE}"

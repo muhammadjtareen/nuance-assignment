@@ -163,6 +163,9 @@ def test_claims_target_things_the_player_got_right_and_are_true_or_false_as_flag
         game = Game.new(seed, T0)
         for b in Player(game, wrong={"where"}).play():
             if b.kind == "trap":
+                if b.exhibit["kind"] == "Your own words":  # her read-back of their own earlier answer: true by construction
+                    assert b.claim_true and b.say.endswith("Do you stand by that?")
+                    continue
                 assert (game.case.facts[b.slot] in b.exhibit["text"]) == b.claim_true
                 assert any(e.slot == b.slot and e.verdict == "matches" for e in game.entries if e.kind == "ask")
 

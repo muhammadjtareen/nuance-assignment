@@ -35,7 +35,7 @@ def test_she_calls_out_stumbling_and_it_costs_nothing():
 
     g = Game(generate_case(5), T0)
     assert g.next_beat(T0).kind == "ask"
-    g.log_answer(None, "matches", "um, uh, I guess it was around then")
+    g.log_answer(None, "matches", "um, uh, it was right then")
     b = g.next_beat(T0)
     assert b.kind == "probe" and b.say in PROBES["stumble"]
     before = len(g.entries)
@@ -65,3 +65,88 @@ def test_rapid_fire_round_and_her_hunch_and_the_case_charge():
     assert 1 <= len(rapid) <= 3 and rapid[0].say.startswith("Rapid fire.")
     traps = [b for b in beats if b.kind == "trap"]
     assert traps and traps[0].say.startswith("Something about")  # the shaky answer is what she leans on
+
+
+def test_rapid_fire_round_runs_back_to_back_even_after_a_mistake():
+    g = Game(generate_case(5), T0)
+    kinds = []
+    for i in range(8):
+        b = g.next_beat(T0)
+        if b.kind == "wrap":
+            break
+        kinds.append((b.kind, b.rapid))
+        if b.kind == "ask":
+            # the third question is answered wrongly: a confrontation must wait for the end of the round
+            g.log_answer(None, "contradicts" if len([k for k in kinds if k[0] == "ask"]) == 3 else "matches", "something")
+        else:
+            g.log_answer(None, "matches", "no, that is not right")
+    rapid_idx = [i for i, k in enumerate(kinds) if k == ("ask", True)]
+    assert len(rapid_idx) == 3 and rapid_idx[-1] - rapid_idx[0] == 2
+
+
+def test_the_goodbye_follows_the_verdict_both_ways():
+    from backend.persona import wrap_prompt
+
+    assert "not a suspect anymore" in wrap_prompt({"statement": "Your alibi holds.", "summary": "", "outcome": "cleared"})
+    assert "Goodbye" in wrap_prompt({"statement": "We have enough evidence to charge you.", "summary": "", "outcome": "charged"})
+
+
+def test_she_can_read_their_own_words_back_and_standing_by_them_is_right():
+    seen = False
+    for seed in range(40):
+        g = Game(generate_case(seed), T0)
+        for _ in range(12):
+            b = g.next_beat(T0)
+            if b.kind == "wrap":
+                break
+            if b.kind == "trap" and b.exhibit["kind"] == "Your own words":
+                seen = True
+                g.log_answer(None, "matches", "yes I stand by that")
+                assert g.entries[-1].verdict == "matches"
+                break
+            if b.kind == "trap":
+                g.log_answer(None, "matches", "yes, that is right" if b.claim_true else "no, that is not right")
+            else:
+                g.log_answer(None, "matches", "I was there at the usual place")
+    assert seen
+
+
+def test_a_vague_answer_in_the_rapid_round_is_not_asked_twice():
+    g = Game(generate_case(5), T0)
+    for _ in range(10):
+        b = g.next_beat(T0)
+        if b.kind == "ask" and b.rapid:
+            break
+        g.log_answer(None, "matches", "yes, that is right" if b.claim_true else "no, that is not right" if b.kind == "trap" else "fine")
+    assert b.rapid
+    entry = g.log_answer(None, "unclear", "normal food")
+    assert entry is not None and entry.verdict == "unclear"  # recorded; no "I'll ask again"
+    assert g.next_beat(T0).slot != b.slot
+
+
+def test_the_cutoff_line_matches_the_outcome_and_the_endpoint_serves_it():
+    from fastapi.testclient import TestClient
+
+    from backend.main import app
+    from backend.persona import cutoff_prompt
+
+    assert "still a suspect" in cutoff_prompt({"outcome": "charged"}) and "another meeting" in cutoff_prompt({"outcome": "charged"})
+    assert "no longer a suspect" in cutoff_prompt({"outcome": "cleared"})
+    c = TestClient(app)
+    gid = c.post("/api/game/new").json()["game_id"]
+    out = c.post(f"/api/game/{gid}/finish?cutoff=true").json()
+    assert "another meeting" in out["prompt"]
+
+
+def test_she_nitpicks_vague_wording_and_a_clearer_answer_replaces_it():
+    g = Game(generate_case(5), T0)
+    first = g.next_beat(T0)
+    assert first.slot == "arrived_at"
+    truth = g.case.facts["arrived_at"]
+    digits = truth.replace(" PM", "")
+    g.log_answer(None, "matches", f"I think I got there at {digits}")
+    b = g.next_beat(T0)
+    assert b.kind == "nitpick" and "Exactly when?" in b.say and "I think" in b.say
+    before = len(g.entries)
+    assert g.log_answer(None, "unclear", f"I got there at {digits} exactly") is None
+    assert len(g.entries) == before and g.heard["arrived_at"]["value"] == truth and g.heard["arrived_at"]["previous"] == []

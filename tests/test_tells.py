@@ -42,7 +42,7 @@ def test_cutoffs_and_repeats_count_as_restarts():
 
 def test_the_measures_are_exactly_these_and_the_turn_length_is_averaged():
     t = analyse("Uh, I was with-- the the arcade", 20_000, [], 0, [6, 10, 0, 8])
-    assert set(t) == {"words", "hedges", "hedge_terms", "restarts", "fillers", "avg_turn_words", "wpm", "long_pauses", "longest_pause_ms", "talkovers"}
+    assert set(t) == {"words", "hedges", "hedge_terms", "restarts", "fillers", "avg_turn_words", "wpm", "long_pauses", "longest_pause_ms", "talkovers", "connectors", "reasons", "sensory", "specifics", "answers"}
     assert t["fillers"] == 1 and t["restarts"] == 2 and t["avg_turn_words"] == 8.0
     assert analyse("x", 1000, [], 0)["avg_turn_words"] is None
 
@@ -53,3 +53,10 @@ def test_describe_uses_only_measured_numbers():
     assert "hedged 2 times" in sentence and "silent" in sentence
     assert describe(analyse("We went bowling at eight.", 20_000, [], 0)).startswith("gave a steady")
     assert HEDGE_LIMIT > 0 and LONG_PAUSE_MS == 2500
+
+
+def test_story_craft_is_counted_from_the_words():
+    rich = analyse("I got there, and then Priya met me by the door because it was crowded and loud. After that we sat by the window.", 20_000, [], 0, [20])
+    flat = analyse("I was there. Yes. Fine.", 20_000, [], 0, [3])
+    assert rich["connectors"] >= 2 and rich["reasons"] == 1 and rich["sensory"] >= 3 and rich["specifics"] >= 1
+    assert flat["connectors"] == 0 and flat["sensory"] == 0

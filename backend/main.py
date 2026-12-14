@@ -257,18 +257,20 @@ async def game_answer(game_id: str, body: Answer):
     entries = [e.__dict__ for e in game.entries]
     # She may remark on the guest's face at the dramatic moments, and now and then otherwise (never two in a row).
     observe = beat["kind"] in ("confront", "trap", "revision") or random.Random(f"{game.case.seed}:look:{len(entries)}").random() < 0.3
-    nxt = None if beat["kind"] == "wrap" else persona.turn_result(beat, notes, entries, game.revisions(), game.mood, observe)
+    if beat.get("rapid"):
+        observe = False  # the rapid-fire round is quick: no extra remarks between questions
+    nxt = None if beat["kind"] == "wrap" else persona.turn_result(beat, notes, entries, game.revisions(), game.mood, observe, game.said())
     debuglog.write(game_id, "server", "answer", {**body.model_dump(), "next": beat, "result": nxt})
     return {"ok": True, "board": game.board(now), "beat": beat, "next": nxt, "heard": list(game.heard.values())}
 
 
 @app.post("/api/game/{game_id}/finish")
-async def game_finish(game_id: str):
+async def game_finish(game_id: str, cutoff: bool = False):
     game = _game(game_id)
     result = game.finish()
     log.info("game %s finished score=%s outcome=%s", game_id[:6], result["score"], result["outcome"])
     debuglog.write(game_id, "server", "finish", {k: result[k] for k in ("score", "outcome", "statement", "summary", "scorecard", "highlights", "revisions", "parts", "tells")})
-    return {"result": result, "prompt": persona.wrap_prompt(result), "board": game.board(time.time())}
+    return {"result": result, "prompt": persona.cutoff_prompt(result) if cutoff else persona.wrap_prompt(result), "board": game.board(time.time())}
 
 
 # --- Serve the built React app (present in production / after `npm run build`)

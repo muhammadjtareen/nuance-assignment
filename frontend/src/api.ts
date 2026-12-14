@@ -43,9 +43,15 @@ export type Tells = {
   long_pauses: number;
   longest_pause_ms: number | null;
   talkovers: number;
+  connectors?: number;
+  reasons?: number;
+  sensory?: number;
+  specifics?: number;
+  answers?: number;
 };
 export type Rating = { score: number; word: string };
 export type Scorecard = {
+  story?: (Rating & { connectors: number | null; reasons: number | null; vivid: number | null; specifics: number | null }) | null;
   answers: Rating | null;
   detail: (Rating & { words_per_answer: number | null; volunteered: number }) | null;
   fillers: (Rating & { fillers: number | null; restarts: number | null }) | null;
@@ -121,7 +127,7 @@ export const api = {
     call<{ beat: { kind: string; slot?: string; exhibit?: Exhibit }; prompt: string | null; board: Board }>(`/api/game/${id}/beat`, { notes }),
   answer: (id: string, body: { slot?: string; verdict: string; quote: string; latency_ms?: number }) =>
     call<{ ok: boolean; board: Board; beat: { kind: string; slot?: string; exhibit?: Exhibit }; next: Record<string, unknown> | null; heard: Pin[] }>(`/api/game/${id}/answer`, body),
-  finish: (id: string) => call<{ result: Result; prompt: string; board: Board }>(`/api/game/${id}/finish`),
+  finish: (id: string, cutoff = false) => call<{ result: Result; prompt: string; board: Board }>(`/api/game/${id}/finish${cutoff ? "?cutoff=true" : ""}`),
   token: async (): Promise<string> => {
     const data = await call<{ token: string }>("/api/nuance-token");
     return data.token;

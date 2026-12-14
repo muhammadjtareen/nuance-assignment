@@ -19,6 +19,14 @@ HEDGES = [
     "i don't remember", "i can't remember", "if i remember", "i mean", "you know",
     "um", "uh", "er",
 ]
+# Story craft, counted from the words (a rough, honest measure; the screen says so):
+_CONNECT = re.compile(r"\b(then|after that|afterwards|after|before|while|until|next|first|later|finally|once|as soon as|by the time)\b", re.I)
+_REASON = re.compile(r"\b(because|since|so that|that's why|which is why|the reason|so we|so i)\b", re.I)
+_SENSORY = re.compile(
+    r"\b(loud|quiet|noisy|crowded|packed|busy|empty|cold|freezing|warm|hot|cosy|cozy|bright|dark|dim|smell\w*|sweet|salty|spicy|crispy|delicious|tasty|steaming|"
+    r"rain\w*|music|laugh\w*|crowd|queue|line|window|door|table|corner|noise|lights?|colou?r\w*)\b", re.I)
+_NAME = re.compile(r"(?<![.!?]\s)(?<!^)\b[A-Z][a-z]{2,}\b")
+_NUMBERISH = re.compile(r"\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirty|forty|fifty|twenty|fifteen)\b", re.I)
 LONG_PAUSE_MS = 2500  # a silence this long inside your own statement
 HEDGE_LIMIT = 6  # this many hedges or more costs all hedging points
 
@@ -69,6 +77,11 @@ def analyse(transcript: str, speech_ms: int, pauses_ms: list[int], talkovers: in
         "long_pauses": len(long_pauses),
         "longest_pause_ms": max(long_pauses) if long_pauses else None,
         "talkovers": max(0, min(int(talkovers), 50)),
+        "connectors": len(_CONNECT.findall(text)),
+        "reasons": len(_REASON.findall(text)),
+        "sensory": len(_SENSORY.findall(text)),
+        "specifics": len(_NAME.findall(text)) + len(_NUMBERISH.findall(text)),
+        "answers": len(turns),
     }
 
 

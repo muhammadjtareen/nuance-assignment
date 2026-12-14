@@ -26,9 +26,9 @@ from dataclasses import dataclass, field
 
 from .tells import HEDGE_LIMIT, count_fillers, count_hedges
 
-BUDGET_S = 270  # stop asking after 4:30 so the verdict fits inside five minutes
+BUDGET_S = 225  # stop asking new questions at 3:45, counted from pressing Start, so the verdict fits well inside five minutes
 MAX_BEATS = 13
-GRACE_S = 25  # an open question may run this long past the budget before we wrap
+GRACE_S = 15  # an open question may run this long past the budget before we wrap
 SLOW_MS = 4000  # an answer that starts later than this counts as a hesitation
 PASS_SCORE = 85  # below this, the player is charged
 
@@ -48,6 +48,19 @@ INCIDENTS = [
 ]
 INCIDENT_TIMES = ["8:15 PM", "8:30 PM", "9:00 PM", "9:30 PM", "9:45 PM"]
 # She also talks about HOW the guest is speaking (never their body or feelings). One line per kind of tell.
+# She picks at vague wording, quoting the guest's own words back at them. One challenge per kind of vagueness.
+_APPROX = re.compile(r"\b(around|about|roughly|approximately|sometime|somewhere|ish)\b(?:\s+\w+){0,2}", re.I)
+_UNSURE = re.compile(r"\b(i think|i guess|i believe|maybe|probably|i suppose|not sure|sort of|kind of)\b(?:\s+\w+){0,2}", re.I)
+_VAGUE = re.compile(r"\b(some (?:food|drink|friends?|place)|something|stuff|whatever|the place|a friend|a friend of mine|normal food|a thing|some people)\b", re.I)
+EXACTLY = {
+    "arrived_at": "Exactly when?", "left_at": "Exactly when?", "where": "Where exactly?", "with_whom": "Who exactly? Give me a name.",
+    "food": "Which one exactly?", "drank": "Which one exactly?", "transport": "Which one exactly?", "clothing": "What exactly?",
+}
+NITPICKS = {
+    "approx": ['You said "{w}". "{a}" is not a time or a place. {x}', 'Hold on. "{w}"? An honest alibi is not "{a}". {x}', '"{w}". That is a guess, not a memory. {x}'],
+    "unsure": ['You said "{w}". Either you know or you do not. {x}', '"{w}"? You think. I do not want what you think. {x}', 'Hm. "{w}". People who were there do not guess. {x}'],
+    "vague": ['"{w}". That tells me nothing. {x}', 'You said "{w}". I need something I can check. {x}', '"{w}"? Be specific. {x}'],
+}
 PROBES = {
     "stumble": ["You keep stumbling over your words. Any reason for that?", "You are tripping over your own words. Why is that?", "Why are you struggling to get your words out?"],
     "slow": ["You took a long time to answer that. Any reason?", "That was a very long pause. What were you thinking about?", "Why did you need so long to answer that?"],
@@ -274,6 +287,10 @@ class Game:
     _trapped: set = field(default_factory=set)
     _probed: set = field(default_factory=set)
     _last_probe: int = -9
+    _rapid_on: bool = False
+    _nitpicked: set = field(default_factory=set)
+    _last_nit: int = -9
+    _said: list = field(default_factory=list)  # what the detective has said so far, so she never contradicts or repeats herself
     _derived: set = field(default_factory=set)
     _since_pressure: int = 0
     _unclear_tries: int = 0
@@ -348,6 +365,9 @@ class Game:
             self.heard[sl] = dict(pin)
             self._seen[sl] = list(hist)
 
+    def said(self) -> list[str]:
+        return list(self._said)
+
     def revisions(self) -> list[dict]:
         """Details they have changed their story on: every earlier version, then the current one."""
         out = []
@@ -374,7 +394,7 @@ class Game:
             raise GameError("game_over", "The game is already over.")
         self.hear(text)
         beat = self._pending
-        if beat is not None and beat.kind == "probe":
+        if beat is not None and beat.kind in ("probe", "nitpick"):
             self._pending = None
             return {"resolved": True, "final": True}
         if beat is None or beat.kind != "ask":
@@ -405,10 +425,48 @@ class Game:
         value = truth if is_true else rng.choice([v for v in FACTS[slot][1] if v != truth])
         return self._exhibit(slot, value), is_true
 
+    def _next_ask(self, done: dict) -> Beat | None:
+        for slot in self.order:
+            if slot not in done:
+                rapid = RAPID_FROM <= len(done) < RAPID_TO
+                lead = ("Rapid fire. Short answers only. " if len(done) == RAPID_FROM else "Quick. ") if rapid else ""
+                if rapid:
+                    self._rapid_on = True
+                return Beat("ask", slot, f"Ask the guest {FACTS[slot][0]}.", expected=self.case.facts[slot], say=lead + self.ask_words(slot), rapid=rapid)
+        return None
+
+    def _playback(self, slot: str, rng: random.Random) -> Beat | None:
+        """She reads their own earlier words back and asks if they stand by them (they were right, so standing by them is right)."""
+        e = self._resolved().get(slot)
+        if e is None or e.verdict != "matches" or e.volunteered or not (8 <= len(e.quote) <= 70) or self._shaky(e) > 0 or rng.random() > 0.45:
+            return None
+        text = f'Earlier you said: "{e.quote.strip(" .")}".'
+        return Beat("trap", slot, "Read the guest's own earlier words back to them and ask if they stand by them.", expected=self.case.facts[slot],
+                    exhibit={"kind": "Your own words", "text": text}, claim_true=True, say=f"{text} Do you stand by that?")
+
     @staticmethod
     def _shaky(e: "Entry") -> float:
         """How shaky an answer sounded: a slow start and hedges (0 = it sounded solid)."""
         return max(0.0, ((e.latency_ms or 0) - 2500) / 1000) + 2 * (sum(count_hedges(e.quote).values()) + count_fillers(e.quote))
+
+    def _nitpick(self) -> Beat | None:
+        if len(self._nitpicked) >= 3 or self._issued - self._last_nit < 2 or self._issued - self._last_probe < 2 or not self.entries:
+            return None
+        e = self.entries[-1]
+        if e.kind != "ask" or e.verdict != "matches" or e.volunteered or e.slot in self._nitpicked or e.slot not in EXACTLY:
+            return None
+        for kind, rx in (("approx", _APPROX), ("unsure", _UNSURE), ("vague", _VAGUE)):
+            m = rx.search(e.quote)
+            if m:
+                break
+        else:
+            return None
+        self._nitpicked.add(e.slot)
+        self._last_nit = self._issued
+        phrase = " ".join(m.group(0).split())
+        template = self._pick(f"nit:{e.slot}", NITPICKS[kind])
+        say = template.format(w=phrase, a=m.group(1).lower(), x=EXACTLY[e.slot])
+        return Beat("nitpick", e.slot, "Pick at the vague wording and ask for the exact version.", expected="", say=say)
 
     def _probe(self) -> Beat | None:
         if len(self._probed) >= 2 or self._issued - self._last_probe < 3 or not self.entries:
@@ -432,6 +490,13 @@ class Game:
         done = self._resolved()
         rng = random.Random(self.case.seed * 31 + self._issued)
 
+        # 0. The rapid-fire round runs back to back: no exhibits or remarks until it is over.
+        if self._rapid_on and len(done) < RAPID_TO:
+            nxt = self._next_ask(done)
+            if nxt:
+                return nxt
+        self._rapid_on = False
+
         # 1. A changed story is put to them in their own words. (That counts as the challenge for that detail.)
         for rev in self.revisions():
             if rev["slot"] not in self._revised and rev["slot"] not in self._confronted and len(self._revised) < 2:
@@ -450,6 +515,11 @@ class Game:
                 return Beat("confront", slot, f"Show them the record about {FACTS[slot][0]}, which contradicts what they said. Then ask them to explain.",
                             expected=truth, exhibit=exhibit, say=f"{exhibit['kind']}: {exhibit['text']} {self._pick('confront:' + slot, CONFRONT_TAILS)}")
 
+        # 1c'. She picks at vague wording in what they just said.
+        nit = self._nitpick()
+        if nit:
+            return nit
+
         # 1c. She calls out how they are speaking when they stumble or stall (unscored, and never about their body).
         probe = self._probe()
         if probe:
@@ -467,6 +537,9 @@ class Game:
                     slot = rng.choice(options)
                 self._trapped.add(slot)
                 truth = self.case.facts[slot]
+                playback = self._playback(slot, rng)
+                if playback:
+                    return playback
                 exhibit, is_true = self._claim(slot, rng)
                 lead = f"Something about {FACTS[slot][0]} bothers me. " if hunch else ""
                 return Beat("trap", slot, "Put this claim to the guest as something on your file and ask if it is right.",
@@ -480,11 +553,9 @@ class Game:
                         say=self._pick("at_incident", [f"Where were you at {self.case.incident_time}, when it happened?", f"At {self.case.incident_time}, when it happened, where were you?"]))
 
         # 4. Walk the evening in order.
-        for slot in self.order:
-            if slot not in done:
-                rapid = RAPID_FROM <= len(done) < RAPID_TO
-                lead = ("Rapid fire. Short answers only. " if len(done) == RAPID_FROM else "Quick. ") if rapid else ""
-                return Beat("ask", slot, f"Ask the guest {FACTS[slot][0]}.", expected=self.case.facts[slot], say=lead + self.ask_words(slot), rapid=rapid)
+        nxt = self._next_ask(done)
+        if nxt:
+            return nxt
 
         # 5. Wind down with the second reasoning question and any false claim left.
         if "duration" not in self._derived and {"arrived_at", "left_at"} <= set(done):
@@ -498,6 +569,9 @@ class Game:
                 slot = rng.choice(options)
                 self._trapped.add(slot)
                 truth = self.case.facts[slot]
+                playback = self._playback(slot, rng)
+                if playback:
+                    return playback
                 exhibit, is_true = self._claim(slot, rng)
                 return Beat("trap", slot, "Put this claim to the guest as something on your file and ask if it is right.",
                             expected=truth, exhibit=exhibit, claim_true=is_true, say=f"{exhibit['text']} {self._pick('trap:' + slot, TRAP_TAILS)}")
@@ -521,6 +595,7 @@ class Game:
         if beat is None:
             return Beat("wrap", instruction="The questioning is over.")
         self._pending = beat
+        self._said.append(beat.say)
         self._issued += 1
         if beat.kind == "ask":
             self._asked[beat.slot] = 1
@@ -547,6 +622,14 @@ class Game:
         quote = quote.strip()[:300]
         if not quote:
             raise GameError("no_quote", "Include the guest's own words as the quote.")
+        if beat.kind == "nitpick":  # a demand for precision: the clearer answer replaces the vague one, and nothing is scored
+            self._hist.pop(beat.slot, None)
+            self._locked.pop(beat.slot, None)
+            self._seen.pop(beat.slot, None)
+            self._lock_from_quote(beat.slot, quote)
+            self._pending = None
+            self._unclear_tries = 0
+            return None
         if beat.kind == "probe":  # just a remark about how they speak: any reply closes it, nothing is scored
             self._pending = None
             self._unclear_tries = 0
@@ -560,7 +643,7 @@ class Game:
                 verdict = "matches"  # they refused the false claim, whatever the model said
             elif polarity == "agree":
                 verdict = "contradicts"
-        if verdict == "unclear" and self._unclear_tries == 0:
+        if verdict == "unclear" and self._unclear_tries == 0 and not beat.rapid:  # no free retry in the rapid-fire round: she moves on
             self._unclear_tries = 1  # one free retry: the persona rephrases, briefly
             return None
         if latency_ms is not None:
@@ -715,9 +798,9 @@ class Game:
                 return "The Perfect Alibi"
             if (t.get("fillers", 0) + t.get("restarts", 0)) >= 6:
                 return "Cleared, but sweating"
-            return "Cool Customer"
+            return "The Novelist" if (card.get("story") or {}).get("score", 0) >= 8 else "Cool Customer"
         if any(len(v) > 1 for v in self._seen.values()):
-            return "The Storyteller"
+            return "The Shapeshifter"
         if t.get("hedges", 0) >= 6:
             return "The Maybe Machine"
         if (t.get("fillers", 0) + t.get("restarts", 0)) >= 8:
@@ -758,7 +841,17 @@ class Game:
         def entry(v, *words, **extra):
             return None if v is None else {"score": round(v, 1), "word": word(v, *words), **extra}
 
+        story = None
+        if t and answers is not None:
+            n = max(1, t.get("answers") or 1)
+            sequence = clamp(t.get("connectors", 0) / max(1.0, n * 0.5))
+            reasons = clamp(t.get("reasons", 0) / max(1.0, n * 0.25))
+            vivid = clamp(t.get("sensory", 0) / max(1.0, n * 0.4))
+            specifics = clamp(0.4 * clamp(((avg or 0) - 2) / 8) + 0.3 * clamp(t.get("specifics", 0) / max(1.0, n * 1.0)) + 0.3 * clamp(volunteered / 2))
+            story = 10 * (0.20 * sequence + 0.10 * reasons + 0.20 * vivid + 0.20 * specifics + 0.15 * consistency + 0.15 * answers / 10)
+            story = min(story, answers + 2.5)  # a story the record contradicts can't be compelling, however colourful
         return {
+            "story": entry(story, "flat", "believable", "gripping", connectors=t.get("connectors") if t else None, reasons=t.get("reasons") if t else None, vivid=t.get("sensory") if t else None, specifics=t.get("specifics") if t else None),
             "answers": entry(answers, "weak", "fair", "strong"),
             "detail": entry(detail, "thin", "fair", "rich", words_per_answer=avg, volunteered=volunteered),
             "fillers": entry(fluency, "many", "some", "few", fillers=t.get("fillers", 0) if t else None, restarts=t.get("restarts", 0) if t else None),
@@ -772,6 +865,8 @@ class Game:
             parts.append(f"your answers were {card['answers']['word']}")
         if card["detail"]:
             parts.append(f"your detail was {card['detail']['word']}")
+        if card.get("story"):
+            parts.append(f"your storytelling was {card['story']['word']}")
         if card["convincing"]:
             parts.append(f"your story was {card['convincing']['word']}")
         if not parts:
