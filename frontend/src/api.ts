@@ -14,7 +14,7 @@ export type Card = { title: string; blurb: string; incident_time: string; facts:
 export type Exhibit = { kind: string; text: string };
 export type Entry = {
   slot: string;
-  kind: "statement" | "ask" | "confront" | "trap" | "derive";
+  kind: "ask" | "confront" | "revision" | "trap" | "derive";
   verdict: "matches" | "contradicts" | "unclear" | "missing";
   quote: string;
   label: string;
@@ -22,9 +22,9 @@ export type Entry = {
   shown: string | null;
   value: string | null; // what the player claimed (e.g. "9:15 PM"), for the timeline
 };
-export type Pin = { slot: string; label: string; value: string; verdict: "matches" | "contradicts"; quote: string };
+export type Pin = { slot: string; label: string; value: string; verdict: "matches" | "contradicts"; quote: string; previous?: string[] };
 export type Board = {
-  phase: "statement" | "confront" | "done";
+  phase: "interview" | "done";
   elapsed: number;
   finished: boolean;
   pending: { slot: string; kind: string; exhibit: Exhibit | null } | null;
@@ -35,23 +35,35 @@ export type Tells = {
   hedges: number;
   hedge_terms: Record<string, number>;
   restarts: number;
+  fillers: number;
+  avg_turn_words: number | null;
   wpm: number | null;
   long_pauses: number;
   longest_pause_ms: number | null;
   talkovers: number;
+};
+export type Rating = { score: number; word: string };
+export type Scorecard = {
+  answers: Rating | null;
+  detail: (Rating & { words_per_answer: number | null; volunteered: number }) | null;
+  fillers: (Rating & { fillers: number | null; restarts: number | null }) | null;
+  convincing: Rating | null;
 };
 export type Result = {
   score: number | null;
   outcome: "cleared" | "charged" | null;
   pass_score: number;
   say: string;
+  statement: string;
+  summary: string;
+  scorecard: Scorecard;
+  revisions: { label: string; versions: string[] }[];
   highlights: string[];
   parts: Record<string, { right: number; of: number }>;
   hesitations: { count: number; of: number; slowest_ms: number | null };
   tells: Tells | null;
   evidence: Entry[];
 };
-export type Claim = { slot: string; verdict: string; quote: string };
 
 /** A failure from our own server, keeping what Nuance told us. */
 export class ServerError extends Error {
@@ -94,16 +106,16 @@ async function call<T>(path: string, body?: unknown): Promise<T> {
 
 export const api = {
   newGame: () =>
-    call<{ game_id: string; card: Card; prompts: { opening: string; record: string }; hedge_terms: string[] }>("/api/game/new"),
-  statement: (id: string, claims: Claim[], useHeard = false) =>
-    call<{ ok: boolean; board: Board }>(`/api/game/${id}/statement`, { claims, use_heard: useHeard }),
+    call<{ game_id: string; card: Card; prompts: { opening: string; prod: string }; first: { kind: string; slot?: string; exhibit?: Exhibit }; mood: string; hedge_terms: string[] }>("/api/game/new"),
+  turn: (id: string, text: string, latencyMs?: number) =>
+    call<{ resolved: boolean; final: boolean; heard: Pin[]; board: Board }>(`/api/game/${id}/turn`, { text, latency_ms: latencyMs ?? null }),
   hear: (id: string, text: string) => call<{ heard: Pin[] }>(`/api/game/${id}/hear`, { text }),
-  tells: (id: string, body: { transcript: string; speech_ms: number; pauses_ms: number[]; talkovers: number }) =>
+  tells: (id: string, body: { transcript: string; speech_ms: number; pauses_ms: number[]; talkovers: number; turn_words: number[] }) =>
     call<{ tells: Tells; note: string | null }>(`/api/game/${id}/tells`, body),
   beat: (id: string, notes: string[]) =>
     call<{ beat: { kind: string; slot?: string; exhibit?: Exhibit }; prompt: string | null; board: Board }>(`/api/game/${id}/beat`, { notes }),
-  answer: (id: string, body: { slot: string; verdict: string; quote: string; latency_ms?: number }) =>
-    call<{ ok: boolean; board: Board; retry_prompt?: string; hesitation_note?: string }>(`/api/game/${id}/answer`, body),
+  answer: (id: string, body: { slot?: string; verdict: string; quote: string; latency_ms?: number }) =>
+    call<{ ok: boolean; board: Board; beat: { kind: string; slot?: string; exhibit?: Exhibit }; next: Record<string, unknown> | null }>(`/api/game/${id}/answer`, body),
   finish: (id: string) => call<{ result: Result; prompt: string; board: Board }>(`/api/game/${id}/finish`),
   token: async (): Promise<string> => {
     const data = await call<{ token: string }>("/api/nuance-token");

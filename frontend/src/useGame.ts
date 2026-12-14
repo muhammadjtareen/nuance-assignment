@@ -1,45 +1,67 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createNuanceConversation, type ToolCall } from "@nuancelabs/js-sdk";
-import { api, explain, type Board, type Card, type Claim, type Exhibit, type Pin, type Problem, type Result, type Tells } from "./api";
+import { api, explain, type Board, type Card, type Exhibit, type Pin, type Problem, type Result, type Tells } from "./api";
 
 type Conversation = ReturnType<typeof createNuanceConversation>;
-export type Phase = "idle" | "briefing" | "statement" | "confront" | "verdict" | "ended" | "error";
+export type Phase = "idle" | "briefing" | "interview" | "verdict" | "ended" | "error";
 
-/** How long the evening card stays up. A design choice, not an API wait. */
+/**
+ * How the interview runs (one controller, not two):
+ *
+ *   she asks -> the guest answers -> SHE calls log_answer first -> the tool result
+ *   is her next move plus everything established so far -> she says it.
+ *
+ * The page does not steer her turns. It keeps the board and the trace, prods a
+ * silent guest, and steps in only if she fails to report (nudge, then fall back to
+ * the listener) so the game can never stall.
+ */
+
+/** How long they get to learn their evening, counted from pressing Start (they can end it sooner). */
 export const CARD_MS = 30_000;
-export const STATEMENT_CAP_MS = 90_000;
-export const MIN_SPEECH_MS = 8_000;
-const END_SILENCE_MS = 6_000; // quiet this long after a real statement means "I'm done"
-const NEXT_BEAT_DELAY_MS = 2_500; // the detective lets your answer sit before moving on
-const NUDGE_AFTER_MS = 7_000; // you've answered but the detective hasn't logged it
-const READ_NUDGE_MS = 15_000;
-const READ_FAIL_MS = 40_000;
-const HEAR_EVERY_MS = 1_200;
+const PROD_AFTER_MS = 7_000; // she asked, you said nothing
+const NUDGE_AFTER_MS = 5_000; // you answered but she hasn't reported it
+const HEAR_EVERY_MS = 1_000;
+const SPEECH_GUARD_MS = 6_000; // an instruction we sent that she never started speaking
+const TRACE_EVERY_MS = 2_000;
 
-type Stage = "waiting" | "opening" | "statement" | "reading" | "confront" | "wrapping" | "done";
+type Stage = "waiting" | "interview" | "wrapping" | "done";
+type TraceEvent = { t: number; k: string; d: Record<string, unknown> };
 
 /** Everything that belongs to one conversation, so a stale one can't touch the UI. */
 type Run = {
   conv: Conversation;
   gameId: string;
-  prompts: { opening: string; record: string };
+  prompts: { opening: string; prod: string };
+  mood: string;
   cameraOn: boolean;
   stage: Stage;
   presented: boolean;
   started: boolean;
   cardDone: boolean;
-  openingStarted: boolean;
   finished: boolean;
   avatarSpeaking: boolean;
-  userSpeaking: boolean;
   avatarStoppedAt: number | null;
   userStartedAt: number | null;
+  userSegStart: number | null;
+  userSpoke: boolean; // has the guest said anything since her last question?
+  speechMs: number;
   talkovers: number;
-  stmt: { text: string; speechMs: number; segStart: number | null; lastEnd: number | null; pauses: number[]; startedAt: number | null };
+  allText: string;
+  turnWords: number[]; // words in each of the guest's answers, for the detail rating
+  heardText: string;
+  pendingKind: string | null;
   pendingSlot: string | null;
   nudges: number;
-  heardText: string;
-  tellNote: string | null;
+  prods: number;
+  // one instruction at a time: she must finish one before we send the next
+  speechPending: boolean;
+  queued: string | null;
+  beatBusy: boolean;
+  // trace
+  t0: number;
+  events: TraceEvent[];
+  outText: string;
+  inText: string;
   timers: Record<string, number | undefined>;
 };
 
@@ -65,15 +87,11 @@ export function useGame() {
   const [speaking, setSpeaking] = useState<"user" | "avatar" | null>(null);
   const [endNote, setEndNote] = useState<string | null>(null);
   const [startedAt, setStartedAt] = useState<number | null>(null);
-  const [listening, setListening] = useState(false);
-  const [reading, setReading] = useState(false);
-  const [liveText, setLiveText] = useState("");
-  const [speechSecs, setSpeechSecs] = useState(0);
   const [exhibit, setExhibit] = useState<Exhibit | null>(null);
   const [tells, setTells] = useState<Tells | null>(null);
   const [hedgeTerms, setHedgeTerms] = useState<string[]>([]);
-  const [statementStart, setStatementStart] = useState<number | null>(null);
   const [heard, setHeard] = useState<Pin[]>([]);
+  const [liveText, setLiveText] = useState("");
 
   const isCurrent = (r: Run) => run.current === r;
   const clearTimer = (r: Run, name: string) => {
@@ -86,251 +104,272 @@ export function useGame() {
   };
   const clearAll = (r: Run) => Object.keys(r.timers).forEach((k) => clearTimer(r, k));
 
-  /** Ask the persona to speak, with an instruction (not reviewed text: safe to tune). */
-  const say = useCallback((r: Run, instructions: string) => {
-    void r.conv.sendInterfaceEvent({ type: "response.create", response: { instructions: instructions.slice(0, 1990) } }).catch(() => undefined);
+  // ---- the trace: everything, in order, written to logs/ on the server --------------
+  const flushTrace = useCallback((r: Run) => {
+    if (!r.events.length) return;
+    const events = r.events.splice(0, 300);
+    const body = JSON.stringify({ events });
+    // sendBeacon survives the tab closing; fetch is the fallback.
+    const ok = typeof navigator.sendBeacon === "function" && navigator.sendBeacon(`/api/game/${r.gameId}/log`, new Blob([body], { type: "application/json" }));
+    if (!ok) void fetch(`/api/game/${r.gameId}/log`, { method: "POST", headers: { "Content-Type": "application/json" }, body, keepalive: true }).catch(() => undefined);
   }, []);
+  const trace = useCallback(
+    (r: Run, k: string, d: Record<string, unknown> = {}) => {
+      r.events.push({ t: Math.round(performance.now() - r.t0), k, d });
+      if (r.events.length >= 40) flushTrace(r);
+    },
+    [flushTrace],
+  );
+
+  // ---- one instruction at a time (opening, prods, nudges, the verdict) ----------------
+  const send = useCallback(
+    (r: Run, instructions: string) => {
+      r.speechPending = true;
+      setTimer(r, "speechGuard", SPEECH_GUARD_MS, () => {
+        r.speechPending = false;
+        flushQueue(r);
+      });
+      void r.conv.sendInterfaceEvent({ type: "response.create", response: { instructions: instructions.slice(0, 1990) } }).catch((e) => trace(r, "send-failed", { error: String(e) }));
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [trace],
+  );
+  function flushQueue(r: Run) {
+    if (!r.queued || r.avatarSpeaking || r.speechPending || !isCurrent(r)) return;
+    const next = r.queued;
+    r.queued = null;
+    trace(r, "send-queued", { text: next.slice(0, 200) });
+    send(r, next);
+  }
+  /** Ask the persona to speak. If she is mid-sentence (or about to speak), wait: the latest instruction wins. */
+  const say = useCallback(
+    (r: Run, instructions: string) => {
+      const wait = r.avatarSpeaking || r.speechPending;
+      trace(r, "say", { text: instructions.slice(0, 500), queued: wait });
+      if (wait) {
+        r.queued = instructions;
+        return;
+      }
+      send(r, instructions);
+    },
+    [send, trace],
+  );
 
   const teardown = useCallback(async () => {
     const r = run.current;
     run.current = null;
     if (!r) return;
+    trace(r, "teardown");
+    flushTrace(r);
     clearAll(r);
     try {
       await r.conv.disconnect();
     } catch {
       /* already gone */
     }
-  }, []);
+  }, [flushTrace, trace]);
 
   /** Partial score if the call ended before the game finished. */
-  const settle = useCallback(async (r: Run, note: string | null) => {
-    if (!isCurrent(r)) return;
-    if (!r.finished) {
-      r.finished = true;
-      r.stage = "done";
-      clearAll(r);
-      try {
-        const done = await api.finish(r.gameId);
-        if (isCurrent(r)) {
-          setResult(done.result);
-          setBoard(done.board);
+  const settle = useCallback(
+    async (r: Run, note: string | null) => {
+      if (!isCurrent(r)) return;
+      trace(r, "settle", { note });
+      if (!r.finished) {
+        r.finished = true;
+        r.stage = "done";
+        clearAll(r);
+        try {
+          const done = await api.finish(r.gameId);
+          if (isCurrent(r)) {
+            setResult(done.result);
+            setTells(done.result.tells);
+            setBoard(done.board);
+          }
+        } catch {
+          /* the verdict is simply unavailable */
         }
-      } catch {
-        /* the verdict is simply unavailable */
+        if (note) setEndNote(note);
       }
-      if (note) setEndNote(note);
-    }
-    if (isCurrent(r)) {
-      setPhase("ended");
-      setListening(false);
-      setReading(false);
-      setExhibit(null);
-    }
-  }, []);
+      if (isCurrent(r)) {
+        setPhase("ended");
+        setExhibit(null);
+      }
+      flushTrace(r);
+    },
+    [flushTrace, trace],
+  );
 
-  // ---- act 3 ------------------------------------------------------------------
+  /** The verdict: measure tells from everything said, score, and let her pass sentence. */
   const wrapUp = useCallback(
     async (r: Run) => {
+      if (r.stage !== "interview") return;
       r.stage = "wrapping";
+      trace(r, "stage", { to: "wrapping" });
       clearAll(r);
+      r.pendingKind = null;
       setExhibit(null);
+      if (r.userSegStart !== null) {
+        r.speechMs += performance.now() - r.userSegStart;
+        r.userSegStart = null;
+      }
       try {
+        await api.tells(r.gameId, { transcript: r.allText, speech_ms: Math.round(r.speechMs), pauses_ms: [], talkovers: r.talkovers, turn_words: r.turnWords });
         const res = await api.finish(r.gameId);
         if (!isCurrent(r)) return;
         r.finished = true;
         r.stage = "done";
         setResult(res.result);
+        setTells(res.result.tells);
         setBoard(res.board);
         setPhase("verdict");
+        r.queued = null; // the verdict replaces anything waiting
         say(r, res.prompt);
       } catch (e) {
         if (isCurrent(r)) await settle(r, explain(e).detail);
       }
     },
-    [say, settle],
+    [say, settle, trace],
   );
 
-  // ---- act 2 ------------------------------------------------------------------
+  /** Fallback only: she failed to report, so the page asks the server for the next move itself. */
   const nextBeat = useCallback(
-    async (r: Run, notes: string[]) => {
+    async (r: Run) => {
+      if (!isCurrent(r) || r.stage !== "interview" || r.beatBusy) return;
+      r.beatBusy = true;
       try {
-        const res = await api.beat(r.gameId, notes);
+        const res = await api.beat(r.gameId, []);
         if (!isCurrent(r)) return;
         setBoard(res.board);
+        trace(r, "beat-fallback", { kind: res.beat.kind, slot: res.beat.slot ?? null });
         if (res.beat.kind === "wrap" || !res.prompt) {
           await wrapUp(r);
           return;
         }
         setExhibit(res.beat.exhibit ?? null);
+        r.pendingKind = res.beat.kind;
         r.pendingSlot = res.beat.slot ?? null;
         r.nudges = 0;
+        r.prods = 0;
+        r.userSpoke = false;
         r.userStartedAt = null;
         say(r, res.prompt);
       } catch (e) {
         if (isCurrent(r)) await settle(r, explain(e).detail);
+      } finally {
+        r.beatBusy = false;
       }
     },
-    [say, settle, wrapUp],
+    [say, settle, trace, wrapUp],
   );
 
-  const enterConfront = useCallback(
-    (r: Run, board: Board) => {
-      clearTimer(r, "readNudge");
-      clearTimer(r, "readFail");
-      r.stage = "confront";
-      setReading(false);
-      setPhase("confront");
-      setBoard(board);
-      const notes = r.tellNote ? [`${r.tellNote}. Put it as a detective noticing, not as proof.`] : [];
-      window.setTimeout(() => isCurrent(r) && void nextBeat(r, notes), 900);
-    },
-    [nextBeat],
-  );
-
-  // ---- act 1 ------------------------------------------------------------------
-  const endStatement = useCallback(
+  /** The guest answered and she hasn't reported: nudge her twice, then read the answer ourselves. */
+  const chase = useCallback(
     async (r: Run) => {
-      if (!isCurrent(r) || r.stage !== "statement") return;
-      r.stage = "reading";
-      clearTimer(r, "cap");
-      clearTimer(r, "silence");
-      clearTimer(r, "hear");
-      setListening(false);
-      setReading(true);
-      void r.conv.sendInterfaceEvent({ type: "session.floor.release" }).catch(() => undefined);
-      if (r.stmt.segStart !== null) {
-        r.stmt.speechMs += performance.now() - r.stmt.segStart;
-        r.stmt.segStart = null;
+      if (!isCurrent(r) || r.stage !== "interview" || !r.pendingKind || !r.userSpoke) return;
+      if (r.avatarSpeaking || r.speechPending) {
+        setTimer(r, "nudge", 2_000, () => void chase(r));
+        return;
       }
+      if (r.nudges < 2) {
+        r.nudges += 1;
+        trace(r, "nudge", { slot: r.pendingSlot, n: r.nudges });
+        say(r, "The guest has just answered. Do not speak yet. Your first action is to call log_answer.");
+        setTimer(r, "nudge", NUDGE_AFTER_MS, () => void chase(r));
+        return;
+      }
+      // She is not reporting. Read the answer with the listener so the game keeps moving.
+      trace(r, "fallback-listener", { slot: r.pendingSlot });
       try {
-        const h = await api.hear(r.gameId, r.stmt.text);
-        if (isCurrent(r)) setHeard(h.heard);
+        const out = await api.turn(r.gameId, r.allText);
+        if (!isCurrent(r)) return;
+        setHeard(out.heard);
+        setBoard(out.board);
       } catch {
-        /* the live pins are a bonus */
+        /* carry on */
       }
-      try {
-        const t = await api.tells(r.gameId, {
-          transcript: r.stmt.text,
-          speech_ms: Math.round(r.stmt.speechMs),
-          pauses_ms: r.stmt.pauses.map(Math.round),
-          talkovers: r.talkovers,
-        });
-        if (isCurrent(r)) {
-          setTells(t.tells);
-          r.tellNote = t.note;
-        }
-      } catch {
-        /* tells are a bonus: the game continues without them */
-      }
-      if (!isCurrent(r)) return;
-      say(r, r.prompts.record);
-      setTimer(r, "readNudge", READ_NUDGE_MS, () => say(r, "Call record_statement now with what you heard. Do not speak."));
-      setTimer(r, "readFail", READ_FAIL_MS, async () => {
-        // She never reported. Score what the board heard instead of voiding the game.
+      await nextBeat(r);
+    },
+    [nextBeat, say, trace],
+  );
+
+  /** Live pins on the timeline while they talk. */
+  const startHearing = useCallback((r: Run) => {
+    const poll = async () => {
+      if (!isCurrent(r) || r.stage !== "interview") return;
+      if (r.allText !== r.heardText) {
+        r.heardText = r.allText;
         try {
-          const res = await api.statement(r.gameId, [], true);
-          if (!isCurrent(r)) return;
-          setNotice("Detective Mira didn't report your statement, so it was scored from what the board heard.");
-          enterConfront(r, res.board);
-        } catch (e) {
-          if (isCurrent(r)) await settle(r, explain(e).detail);
+          const h = await api.hear(r.gameId, r.heardText);
+          if (isCurrent(r)) setHeard(h.heard);
+        } catch {
+          /* try again next tick */
         }
-      });
-    },
-    [enterConfront, say, settle],
-  );
-
-  const beginStatement = useCallback(
-    (r: Run) => {
-      if (!isCurrent(r) || r.stage !== "opening") return;
-      r.stage = "statement";
-      r.stmt.startedAt = Date.now();
-      setStatementStart(Date.now());
-      setListening(true);
-      void r.conv
-        .sendInterfaceEvent({ type: "session.floor.hold", seconds: 150, ends_on_speech: false, reason: "The guest is giving their statement. Stay silent and listen." })
-        .catch(() => undefined);
-      setTimer(r, "cap", STATEMENT_CAP_MS, () => void endStatement(r));
-      const poll = async () => {
-        if (!isCurrent(r) || r.stage !== "statement") return;
-        if (r.stmt.text !== r.heardText) {
-          r.heardText = r.stmt.text;
-          try {
-            const h = await api.hear(r.gameId, r.heardText);
-            if (isCurrent(r) && r.stage === "statement") setHeard(h.heard);
-          } catch {
-            /* try again next tick */
-          }
-        }
-        setTimer(r, "hear", HEAR_EVERY_MS, () => void poll());
-      };
+      }
       setTimer(r, "hear", HEAR_EVERY_MS, () => void poll());
-    },
-    [endStatement],
-  );
+    };
+    setTimer(r, "hear", HEAR_EVERY_MS, () => void poll());
+  }, []);
 
+  /** Everything is ready: she opens the case and asks her first question in the same breath. */
   const maybeOpen = useCallback(
     (r: Run) => {
       if (!isCurrent(r) || r.stage !== "waiting" || !(r.presented && r.started && r.cardDone)) return;
-      r.stage = "opening";
-      setPhase("statement");
+      r.stage = "interview";
+      trace(r, "stage", { to: "interview" });
+      setPhase("interview");
       setStartedAt(Date.now());
       if (!r.cameraOn) void r.conv.append("thinking", "The guest's camera is off. You cannot see them, so do not remark on how they look.").catch(() => undefined);
+      // Her own short reactions come from her, so tell her the manner for this game.
+      void r.conv.append("thinking", `Your manner in this interview is ${r.mood}. Never cheerful. Your own reactions are five words at most and never a question.`).catch(() => undefined);
       say(r, r.prompts.opening);
+      startHearing(r);
     },
-    [say],
+    [say, startHearing, trace],
   );
 
-  // ---- the persona's two tools ------------------------------------------------------
+  /** Her one tool: she reports an answer, and the result is her next move with the full context. */
   const runTool = useCallback(
     async (r: Run, call: ToolCall): Promise<{ output: Record<string, unknown>; reply: boolean }> => {
-      const args = call.arguments ?? {};
+      trace(r, "tool-call", { name: call.name, args: call.arguments ?? null });
+      if (call.name !== "log_answer") return { output: { error: { message: `Unknown tool ${call.name}.` } }, reply: true };
+      const { verdict, quote } = call.arguments ?? {};
+      if (typeof verdict !== "string" || typeof quote !== "string") {
+        return { output: { error: { message: "log_answer needs a verdict and the guest's words as the quote." } }, reply: true };
+      }
+      if (r.stage !== "interview") return { output: { ok: true, note: "The game is over." }, reply: false };
+      if (!r.userSpoke) return { output: { error: { message: "The guest has not answered yet. Stay silent and wait." } }, reply: false };
       try {
-        if (call.name === "record_statement") {
-          if (r.stage !== "reading" && r.stage !== "statement") return { output: { ok: true, note: "Already recorded." }, reply: false };
-          const raw = args.claims;
-          if (!Array.isArray(raw)) return { output: { error: { message: "record_statement needs a claims list." } }, reply: true };
-          const claims: Claim[] = raw
-            .filter((c): c is Record<string, unknown> => typeof c === "object" && c !== null)
-            .map((c) => ({ slot: String(c.slot), verdict: String(c.verdict), quote: String(c.quote ?? "") }));
-          const res = await api.statement(r.gameId, claims);
-          if (!isCurrent(r)) return { output: { ok: true }, reply: false };
-          enterConfront(r, res.board);
-          return { output: { ok: true }, reply: false };
+        let latency: number | undefined;
+        if (r.avatarStoppedAt !== null && r.userStartedAt !== null && r.userStartedAt >= r.avatarStoppedAt) {
+          latency = Math.round(r.userStartedAt - r.avatarStoppedAt);
         }
-        if (call.name === "log_answer") {
-          const { slot, verdict, quote } = args;
-          if (typeof slot !== "string" || typeof verdict !== "string" || typeof quote !== "string") {
-            return { output: { error: { message: "log_answer needs slot, verdict and quote as text." } }, reply: true };
-          }
-          let latency: number | undefined;
-          if (r.avatarStoppedAt !== null && r.userStartedAt !== null && r.userStartedAt >= r.avatarStoppedAt) {
-            latency = Math.round(r.userStartedAt - r.avatarStoppedAt);
-          }
-          const res = await api.answer(r.gameId, { slot, verdict, quote, latency_ms: latency });
-          if (!isCurrent(r)) return { output: { ok: true }, reply: false };
-          clearTimer(r, "nudge");
-          setBoard(res.board);
-          if (res.retry_prompt) {
-            window.setTimeout(() => isCurrent(r) && say(r, res.retry_prompt!), 400);
-            return { output: { ok: true }, reply: false };
-          }
-          r.pendingSlot = null;
-          const notes = res.hesitation_note ? [res.hesitation_note] : [];
-          setTimer(r, "next", NEXT_BEAT_DELAY_MS, () => void nextBeat(r, notes));
-          return { output: { ok: true }, reply: false };
+        // Give the listener the guest's latest words first, so the timeline can place what they claimed.
+        await api.hear(r.gameId, r.allText).then((h) => isCurrent(r) && setHeard(h.heard)).catch(() => undefined);
+        const res = await api.answer(r.gameId, { verdict, quote, latency_ms: latency });
+        if (!isCurrent(r)) return { output: { ok: true }, reply: false };
+        clearTimer(r, "nudge");
+        setBoard(res.board);
+        r.nudges = 0;
+        r.prods = 0;
+        r.userSpoke = false;
+        r.userStartedAt = null;
+        if (res.beat.kind === "wrap" || !res.next) {
+          window.setTimeout(() => void wrapUp(r), 300);
+          return { output: { ok: true, reply: "The questioning is over. Say nothing." }, reply: false };
         }
-        return { output: { error: { message: `Unknown tool ${call.name}.` } }, reply: true };
+        setExhibit(res.beat.exhibit ?? null);
+        r.pendingKind = res.beat.kind;
+        r.pendingSlot = res.beat.slot ?? null;
+        // reply: true -> she continues in this same turn and says the next move, in these exact words.
+        return { output: { ok: true, ...res.next }, reply: true };
       } catch (e) {
         const code = (e as { code?: string }).code;
-        // The detective logged something the game already has: not worth speaking about.
-        if (code === "no_such_question" || code === "statement_done") return { output: { ok: true, note: "Already recorded." }, reply: false };
-        const p = explain(e);
-        return { output: { error: { message: (e as Error).message || p.detail } }, reply: true };
+        if (code === "game_over") return { output: { ok: true, note: "The game is over." }, reply: false };
+        // The message names the slot she should have used, so she can correct herself.
+        return { output: { error: { message: (e as Error).message || explain(e).detail } }, reply: true };
       }
     },
-    [enterConfront, nextBeat, say],
+    [trace, wrapUp],
   );
 
   const start = useCallback(
@@ -343,14 +382,10 @@ export function useGame() {
       setBoard(null);
       setSpeaking(null);
       setStartedAt(null);
-      setListening(false);
-      setReading(false);
-      setLiveText("");
-      setSpeechSecs(0);
       setExhibit(null);
       setTells(null);
-      setStatementStart(null);
       setHeard([]);
+      setLiveText("");
       setPhase("briefing");
 
       let game;
@@ -371,29 +406,46 @@ export function useGame() {
         conv,
         gameId: game.game_id,
         prompts: game.prompts,
+        mood: game.mood,
         cameraOn,
         stage: "waiting",
         presented: false,
         started: false,
         cardDone: false,
-        openingStarted: false,
         finished: false,
         avatarSpeaking: false,
-        userSpeaking: false,
         avatarStoppedAt: null,
         userStartedAt: null,
+        userSegStart: null,
+        userSpoke: false,
+        speechMs: 0,
         talkovers: 0,
-        stmt: { text: "", speechMs: 0, segStart: null, lastEnd: null, pauses: [], startedAt: null },
-        pendingSlot: null,
-        nudges: 0,
+        allText: "",
+        turnWords: [],
         heardText: "",
-        tellNote: null,
+        pendingKind: game.first.kind,
+        pendingSlot: game.first.slot ?? null,
+        nudges: 0,
+        prods: 0,
+        speechPending: false,
+        queued: null,
+        beatBusy: false,
+        t0: performance.now(),
+        events: [],
+        outText: "",
+        inText: "",
         timers: {},
       };
       run.current = r;
+      trace(r, "start", { camera: cameraOn, ua: navigator.userAgent.slice(0, 120), first: game.first.slot ?? null });
+      setTimer(r, "trace", TRACE_EVERY_MS, function tick() {
+        flushTrace(r);
+        setTimer(r, "trace", TRACE_EVERY_MS, tick);
+      });
 
       conv.onChange((event) => {
         if (!isCurrent(r)) return;
+        if (event.type !== "tracks-changed") trace(r, "sdk", { type: event.type, ...(("isSpeaking" in event) ? { who: event.participant, on: event.isSpeaking } : {}) });
         switch (event.type) {
           case "tracks-changed":
             if (videoRef.current) conv.avatar.videoTrack?.attach(videoRef.current);
@@ -408,38 +460,39 @@ export function useGame() {
             setSpeaking(event.isSpeaking ? event.participant : null);
             if (event.participant === "avatar") {
               r.avatarSpeaking = event.isSpeaking;
-              if (event.isSpeaking && r.stage === "opening") r.openingStarted = true;
-              if (!event.isSpeaking) {
+              if (event.isSpeaking) {
+                r.speechPending = false;
+                clearTimer(r, "speechGuard");
+                clearTimer(r, "prod");
+              } else {
                 r.avatarStoppedAt = now;
                 r.userStartedAt = null;
-                if (r.stage === "opening" && r.openingStarted) beginStatement(r);
+                // She asked and the player is silent: prod them, impatiently.
+                if (r.stage === "interview" && r.pendingKind && !r.userSpoke && !r.queued) {
+                  setTimer(r, "prod", PROD_AFTER_MS, () => {
+                    if (r.prods < 2 && !r.avatarSpeaking && !r.speechPending && !r.userSpoke) {
+                      r.prods += 1;
+                      say(r, r.prompts.prod);
+                    }
+                  });
+                }
+                window.setTimeout(() => flushQueue(r), 250);
               }
               break;
             }
-            r.userSpeaking = event.isSpeaking;
             if (event.isSpeaking) {
               if (r.avatarSpeaking) r.talkovers += 1;
               if (r.avatarStoppedAt !== null && r.userStartedAt === null) r.userStartedAt = now;
-              clearTimer(r, "silence");
+              r.userSegStart = now;
+              r.userSpoke = true;
+              clearTimer(r, "prod");
               clearTimer(r, "nudge");
-              if (r.stage === "statement") {
-                if (r.stmt.lastEnd !== null) r.stmt.pauses.push(now - r.stmt.lastEnd);
-                r.stmt.segStart = now;
-              }
-            } else if (r.stage === "statement" && r.stmt.segStart !== null) {
-              r.stmt.speechMs += now - r.stmt.segStart;
-              r.stmt.segStart = null;
-              r.stmt.lastEnd = now;
-              setSpeechSecs(Math.floor(r.stmt.speechMs / 1000));
-              if (r.stmt.speechMs >= MIN_SPEECH_MS * 2) setTimer(r, "silence", END_SILENCE_MS, () => void endStatement(r));
-            } else if (r.stage === "confront" && r.pendingSlot) {
-              // They've answered; if the detective doesn't log it, nudge her.
-              setTimer(r, "nudge", NUDGE_AFTER_MS, () => {
-                if (r.pendingSlot && r.nudges < 2) {
-                  r.nudges += 1;
-                  say(r, `The guest has answered. Do not speak. Call log_answer now for slot "${r.pendingSlot}".`);
-                }
-              });
+              if (r.allText && !r.allText.endsWith(" ")) r.allText += " ";
+            } else {
+              if (r.userSegStart !== null) r.speechMs += now - r.userSegStart;
+              r.userSegStart = null;
+              // The guest finished. She should now report; if she doesn't, chase her.
+              if (r.stage === "interview" && r.pendingKind) setTimer(r, "nudge", NUDGE_AFTER_MS, () => void chase(r));
             }
             break;
           }
@@ -462,18 +515,48 @@ export function useGame() {
 
       conv.onInterfaceEvent((event) => {
         if (!isCurrent(r)) return;
-        if (event.type === "session.started") {
+        const type = String(event.type);
+        // What she said, as one line per utterance (with how it ended).
+        if (type === "session.output_transcript.delta") {
+          r.outText += String(event.delta ?? "");
+          return;
+        }
+        if (type === "session.output_audio.done") {
+          if (r.outText.trim()) trace(r, "persona", { text: r.outText.trim(), reason: event.reason ?? null });
+          r.outText = "";
+          return;
+        }
+        if (type === "session.input_transcript.delta" && r.stage === "interview") {
+          const piece = String(event.delta ?? "");
+          r.allText += piece;
+          r.inText += piece;
+          setLiveText(r.allText.slice(-180));
+          return;
+        }
+        if (type === "session.input_transcript.delta") return;
+        if (type === "session.delegation.created") {
+          // The persona otherwise improvises a "wait line" while the backend works, then speaks the real
+          // reply 3-5 seconds later, often over the guest. An empty thinking line turns it off (per the docs).
+          void r.conv.append("thinking", "").catch((e) => trace(r, "append-failed", { error: String(e) }));
+        }
+        if (type === "session.input_transcript.done") {
+          const said = r.inText.trim();
+          if (said) {
+            trace(r, "user", { text: said });
+            if (r.stage === "interview") r.turnWords.push(said.split(/\s+/).length);
+          }
+          r.inText = "";
+        }
+        trace(r, "iface", { type, ...JSON.parse(JSON.stringify(event, (_k, v) => (typeof v === "string" ? v.slice(0, 200) : v))) });
+        if (type === "session.started") {
           r.started = true;
           maybeOpen(r);
-        }
-        if (event.type === "session.input_transcript.delta" && r.stage === "statement") {
-          r.stmt.text += String(event.delta ?? "");
-          setLiveText(r.stmt.text);
         }
       });
 
       conv.onToolCall(async (call) => {
         const { output, reply } = await runTool(r, call);
+        trace(r, "tool-result", { name: call.name, output: JSON.stringify(output).slice(0, 600), reply });
         if (!isCurrent(r)) return;
         await conv.sendToolResult(call.callId, output, { reply }).catch(() => undefined);
       });
@@ -488,19 +571,25 @@ export function useGame() {
         await conv.connect();
       } catch (e) {
         if (!isCurrent(r)) return;
+        trace(r, "connect-failed", { error: String(e), name: (e as Error).name });
         setProblem(explain(e));
         setPhase("error");
         setCardVisible(false);
         await teardown();
       }
     },
-    [beginStatement, endStatement, maybeOpen, runTool, say, settle, teardown],
+    [chase, flushTrace, maybeOpen, runTool, say, settle, teardown, trace],
   );
 
-  const finishStatement = useCallback(() => {
+  const cardReady = useCallback(() => {
     const r = run.current;
-    if (r) void endStatement(r);
-  }, [endStatement]);
+    if (!r || r.cardDone) return;
+    clearTimer(r, "card");
+    r.cardDone = true;
+    setCardVisible(false);
+    trace(r, "card-ready");
+    maybeOpen(r);
+  }, [maybeOpen, trace]);
 
   const hangUp = useCallback(async () => {
     const r = run.current;
@@ -520,15 +609,19 @@ export function useGame() {
     setNotice(null);
     setEndNote(null);
     setCardVisible(false);
-    setListening(false);
-    setReading(false);
   }, [teardown]);
 
-  useEffect(() => () => void teardown(), [teardown]);
+  useEffect(() => {
+    const onHide = () => run.current && flushTrace(run.current);
+    window.addEventListener("pagehide", onHide);
+    return () => {
+      window.removeEventListener("pagehide", onHide);
+      void teardown();
+    };
+  }, [flushTrace, teardown]);
 
   return {
     videoRef, audioRef, phase, card, cardVisible, board, result, problem, notice, speaking, endNote, startedAt,
-    listening, reading, liveText, speechSecs, exhibit, tells, hedgeTerms, statementStart, heard,
-    start, hangUp, reset, finishStatement,
+    exhibit, tells, hedgeTerms, heard, liveText, start, hangUp, reset, cardReady,
   };
 }

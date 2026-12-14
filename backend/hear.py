@@ -38,8 +38,9 @@ KEYWORDS: dict[str, dict[str, list[str]]] = {
         "a green jacket": ["green"], "a yellow raincoat": ["yellow", "raincoat"], "a red scarf": ["red", "scarf"],
         "a denim jacket": ["denim"], "a purple hoodie": ["purple", "hoodie"], "a grey coat": ["grey", "gray"],
     },
-    "paid_with": {
-        "cash": ["cash"], "a card": ["card"], "a gift voucher": ["voucher"], "your phone": ["phone"],
+    "drank": {
+        "a hot chocolate": ["chocolate"], "a lemonade": ["lemonade"], "an iced tea": ["tea"],
+        "a ginger ale": ["ginger"], "a black coffee": ["coffee"], "a milkshake": ["milkshake", "shake"],
     },
 }
 
@@ -141,38 +142,56 @@ def _closest_trigger(low: str, pos: int) -> str | None:
 
 
 def _snippet(text: str, start: int, end: int) -> str:
-    a, b = max(0, start - 30), min(len(text), end + 30)
-    return ("…" if a else "") + text[a:b].strip() + ("…" if b < len(text) else "")
+    """The sentence the player actually said, cut at word boundaries if it is long."""
+    left = max((text.rfind(c, 0, start) for c in ".!?"), default=-1) + 1
+    rights = [i for i in (text.find(c, end) for c in ".!?") if i != -1]
+    right = min(rights) + 1 if rights else len(text)
+    sentence = text[left:right].strip(" .,;")
+    if len(sentence) <= 110:
+        return sentence
+    a = text.rfind(" ", left, max(left, start - 45))
+    a = left if a == -1 else a
+    b = text.find(" ", min(len(text), end + 45))
+    b = right if b == -1 or b > right else b
+    return ("…" if a > left else "") + text[a:b].strip(" .,;") + ("…" if b < right else "")
 
 
 def parse(text: str, case: Case) -> dict[str, dict]:
-    """slot -> {slot, label, value, verdict, quote}. Last mention wins (people correct themselves)."""
+    """slot -> {slot, label, value, verdict, quote, previous}. Last mention wins; earlier different values are `previous`."""
     low = text.lower()
     heard: dict[str, dict] = {}
 
     for slot, values in KEYWORDS.items():
-        best: tuple[int, int, str] | None = None
+        mentions: list[tuple[int, int, str]] = []
         for value, words in values.items():
             for w in words:
                 for m in re.finditer(rf"(?<!\w){re.escape(w)}(?!\w)", low):
-                    if best is None or m.start() > best[0]:
-                        best = (m.start(), m.end(), value)
-        if best:
-            start, end, value = best
+                    mentions.append((m.start(), m.end(), value))
+        if mentions:
+            mentions.sort()
+            start, end, value = mentions[-1]  # the last mention wins (people correct themselves)
+            earlier = [v for v in dict.fromkeys(m[2] for m in mentions) if v != value]
             heard[slot] = {
                 "slot": slot, "label": FACTS[slot][0], "value": value,
                 "verdict": "matches" if value == case.facts[slot] else "contradicts",
-                "quote": _snippet(text, start, end),
+                "quote": _snippet(text, start, end), "previous": earlier,
             }
 
+    by_slot: dict[str, list[tuple[int, int]]] = {}
     for pos, t in find_times(text):
         slot = _closest_trigger(low, pos)
-        if slot is None:
-            continue
+        if slot is not None:
+            by_slot.setdefault(slot, []).append((pos, t))
+    for slot, mentions in by_slot.items():
+        pos, t = mentions[-1]
         truth = minutes(case.facts[slot])
+        earlier: list[str] = []
+        for _, other in mentions[:-1]:
+            if abs(other - t) > TIME_TOLERANCE_MIN and format_clock(other) not in earlier:
+                earlier.append(format_clock(other))
         heard[slot] = {
             "slot": slot, "label": FACTS[slot][0], "value": format_clock(t),
             "verdict": "matches" if abs(t - truth) <= TIME_TOLERANCE_MIN else "contradicts",
-            "quote": _snippet(text, pos, pos + 12),
+            "quote": _snippet(text, pos, pos + 12), "previous": earlier,
         }
     return heard

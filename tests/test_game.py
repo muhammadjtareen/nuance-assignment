@@ -1,10 +1,11 @@
 from backend.game import (
-    BUDGET_S, FACTS, MAX_BEATS, PASS_SCORE, REPEAT_NOTE, SLOW_MS, Case, Game, GameError,
-    generate_case, length_of_stay, minutes,
+    BUDGET_S, CORE_ORDER, GRACE_S, FACTS, MAX_BEATS, PASS_SCORE, REPEAT_ASK, REPEAT_NOTE, SLOW_MS, Case, Game, GameError,
+    generate_case, length_of_stay, minutes, claim_polarity, TRAP_TAILS,
 )
+from backend.hear import KEYWORDS
 
 T0 = 1000.0
-QUICK = {"hedges": 0, "hedge_terms": {}, "restarts": 0, "words": 120, "wpm": 140, "long_pauses": 0, "longest_pause_ms": None, "talkovers": 0}
+QUICK = {"hedges": 0, "hedge_terms": {}, "restarts": 0, "fillers": 0, "avg_turn_words": 9.0, "words": 120, "wpm": 140, "long_pauses": 0, "longest_pause_ms": None, "talkovers": 0}
 
 
 def raises(code, fn):
@@ -16,27 +17,47 @@ def raises(code, fn):
     raise AssertionError(f"expected GameError({code})")
 
 
-def claims(game, wrong=(), missing=()):
-    return [
-        {"slot": s, "verdict": "contradicts" if s in wrong else "matches", "quote": f"I said {s}"}
-        for s in FACTS if s not in missing
-    ]
+def phrase(slot, value):
+    """Words a player might say that the listener reads as `value` for `slot`."""
+    if slot == "arrived_at":
+        return f"I got there at {value.replace(' PM', '')} PM."
+    if slot == "left_at":
+        return f"I left at {value.replace(' PM', '')} PM."
+    return f"It was {KEYWORDS[slot][value][0]}."
 
 
-def started(seed=1, wrong=(), missing=()):
-    game = Game.new(seed, T0)
-    game.record_statement(claims(game, wrong, missing))
-    return game
+def wrong_value(case, slot):
+    return next(v for v in FACTS[slot][1] if v != case.facts[slot])
 
 
-def play(game, answers=None, latency=900, now=T0):
-    """Run act 2 to the wrap. `answers` maps beat kind -> verdict (default matches)."""
-    answers = answers or {}
-    beats = []
-    while (beat := game.next_beat(now)).kind != "wrap":
-        game.log_answer(beat.slot, answers.get(beat.kind, "matches"), "player words", latency)
-        beats.append(beat)
-    return beats
+class Player:
+    """Plays the game by speaking text the listener can read."""
+
+    def __init__(self, game, wrong=(), latency=900):
+        self.game, self.wrong, self.latency, self.text = game, set(wrong), latency, ""
+
+    def say(self, slot, value=None):
+        value = value or self.game.case.facts[slot]
+        self.text += " " + phrase(slot, value)
+
+    def play(self, answers=None, now=T0):
+        answers = answers or {}
+        beats = []
+        while (beat := self.game.next_beat(now)).kind != "wrap":
+            beats.append(beat)
+            if beat.kind == "ask":
+                slot = beat.slot
+                self.say(slot, wrong_value(self.game.case, slot) if slot in self.wrong else None)
+                self.game.turn(self.text, self.latency)
+            else:
+                self.game.log_answer(beat.slot, answers.get(beat.kind, "matches"), "player words", self.latency)
+        return beats
+
+
+def result(game, tells=QUICK):
+    if tells is not None:
+        game.set_tells(tells)
+    return game.finish()
 
 
 # --- the case ------------------------------------------------------------------
@@ -61,212 +82,234 @@ def make_case(**over):
     return Case(base.seed, base.incident_id, base.title, base.blurb, over.pop("incident_time", base.incident_time), {**base.facts, **over.pop("facts", {})})
 
 
-def test_duration_is_computed_from_the_card():
+def test_duration_and_where_at_incident_are_computed_from_the_card():
     assert length_of_stay("7:35 PM", "9:00 PM") == "1 hour 25 minutes"
     assert length_of_stay("8:00 PM", "10:00 PM") == "2 hours"
-    assert make_case(facts={"arrived_at": "7:50 PM", "left_at": "9:15 PM"}).derived()["duration"][1] == "1 hour 25 minutes"
-
-
-def test_where_at_incident_depends_on_when_you_left():
     still = make_case(incident_time="8:30 PM", facts={"left_at": "9:15 PM", "where": "the arcade"})
     assert still.derived()["at_incident"][1] == "the arcade"
     gone = make_case(incident_time="9:30 PM", facts={"left_at": "8:50 PM", "transport": "a taxi"})
     assert "on the way home" in gone.derived()["at_incident"][1] and "a taxi" in gone.derived()["at_incident"][1]
 
 
-# --- act 1: the statement ---------------------------------------------------------
-def test_questions_cannot_start_before_the_statement():
-    raises("statement_first", lambda: Game.new(1, T0).next_beat(T0))
-
-
-def test_statement_records_one_entry_per_slot_with_missing_marked():
+# --- the detective leads ------------------------------------------------------------
+def test_she_leads_with_the_first_question_in_story_order():
     game = Game.new(1, T0)
-    entries = game.record_statement(claims(game, wrong={"where"}, missing={"food", "paid_with"}))
-    assert len(entries) == 8
-    by = {e.slot: e for e in entries}
-    assert by["where"].verdict == "contradicts" and by["food"].verdict == "missing" and by["food"].quote == "(not mentioned)"
-    assert game.phase == "confront"
-
-
-def test_statement_validation():
-    def rec(c):
-        return lambda: Game.new(1, T0).record_statement(c)
-
-    raises("bad_slot", rec([{"slot": "shoe_size", "verdict": "matches", "quote": "x"}]))
-    raises("bad_verdict", rec([{"slot": "where", "verdict": "missing", "quote": "x"}]))
-    raises("no_quote", rec([{"slot": "where", "verdict": "matches", "quote": " "}]))
-    raises("duplicate_slot", rec([{"slot": "where", "verdict": "matches", "quote": "a"}, {"slot": "where", "verdict": "matches", "quote": "b"}]))
-    game = started()
-    raises("statement_done", lambda: game.record_statement([]))
-
-
-def test_an_empty_statement_is_all_missing_and_still_playable():
-    game = Game.new(1, T0)
-    game.record_statement([])
-    assert {e.verdict for e in game.entries} == {"missing"}
-    assert game.next_beat(T0).kind == "ask"
-
-
-# --- act 2: the plan is built from what they said ----------------------------------
-def test_mistakes_become_confrontations_with_the_true_record_on_screen():
-    game = started(wrong={"where", "food"})
-    beats = play(game)
-    confronts = [b for b in beats if b.kind == "confront"]
-    assert {b.slot for b in confronts} == {"where", "food"}
-    for b in confronts:
-        assert game.case.facts[b.slot] in b.exhibit["text"]  # the exhibit states the truth
-        assert b.expected == game.case.facts[b.slot]
-
-
-def test_omissions_become_a_gap_question_first():
-    game = started(missing={"transport"})
     first = game.next_beat(T0)
-    assert first.kind == "ask" and first.slot == "transport"
+    assert first.kind == "ask" and first.slot == CORE_ORDER[0]
 
 
-def test_traps_target_things_the_player_got_right_and_are_false():
+def test_a_plain_answer_is_read_by_the_listener_with_no_tool_call():
+    game = Game.new(1, T0)
+    beat = game.next_beat(T0)
+    out = game.turn(phrase(beat.slot, game.case.facts[beat.slot]), 700)
+    assert out == {"resolved": True, "final": True}
+    e = game.entries[0]
+    assert e.kind == "ask" and e.verdict == "matches" and e.latency_ms == 700 and game.next_beat(T0).slot != beat.slot
+
+
+def test_a_dodge_is_pressed_once_then_recorded_as_left_out():
+    game = Game.new(1, T0)
+    beat = game.next_beat(T0)
+    assert game.turn("well, you know how it is", 500) == {"resolved": False, "final": False}
+    again = game.next_beat(T0)
+    assert again.repeat and again.slot == beat.slot and again.instruction == REPEAT_ASK
+    assert game.turn("honestly I can't say", 500) == {"resolved": False, "final": True}
+    assert game.entries[0].verdict == "missing"
+    assert game.next_beat(T0).slot != beat.slot
+
+
+def test_a_mistake_is_challenged_straight_away_with_the_true_record():
+    game = Game.new(1, T0)
+    first = game.next_beat(T0)
+    player = Player(game, wrong={first.slot})
+    player.say(first.slot, wrong_value(game.case, first.slot))
+    game.turn(player.text, 800)
+    nxt = game.next_beat(T0)
+    assert nxt.kind == "confront" and nxt.slot == first.slot
+    assert game.case.facts[first.slot] in nxt.exhibit["text"] and nxt.expected == game.case.facts[first.slot]
+
+
+def test_at_most_two_confrontations():
+    kinds = [b.kind for b in Player(Game.new(2, T0), wrong=set(CORE_ORDER)).play()]
+    assert kinds.count("confront") == 2
+
+
+def test_things_volunteered_early_are_not_asked_again():
+    game = Game.new(1, T0)
+    player = Player(game)
+    for slot in ("where", "with_whom", "food"):
+        player.say(slot)
+    game.hear(player.text)
+    asked = []
+    while (b := game.next_beat(T0)).kind != "wrap":
+        asked.append((b.kind, b.slot))
+        if b.kind == "ask":
+            game.turn(player.text + " " + phrase(b.slot, game.case.facts[b.slot]), 800)
+            player.say(b.slot)
+        else:
+            game.log_answer(b.slot, "matches", "w", 800)
+    ask_slots = [s for k, s in asked if k == "ask"]
+    assert not {"where", "with_whom", "food"} & set(ask_slots)
+    assert {e.slot for e in game.entries if e.kind == "ask"} >= {"where", "with_whom", "food"}
+
+
+def test_false_claims_target_things_the_player_got_right_and_are_false():
     for seed in range(40):
-        game = started(seed=seed, wrong={"where"}, missing={"food"})
-        for b in play(game):
+        game = Game.new(seed, T0)
+        for b in Player(game, wrong={"where"}).play():
             if b.kind == "trap":
-                assert game.case.facts[b.slot] not in b.exhibit["text"]  # the claim is false
-                assert b.slot not in ("where", "food")  # aimed at slots they got right
+                assert game.case.facts[b.slot] not in b.exhibit["text"]
+                assert any(e.slot == b.slot and e.verdict == "matches" for e in game.entries if e.kind == "ask")
 
 
-def test_traps_and_confrontations_look_the_same_on_screen():
-    beats = play(started(wrong={"where"}))
-    for b in beats:
+def test_trap_and_confrontation_exhibits_look_the_same():
+    for b in Player(Game.new(3, T0), wrong={"where"}).play():
         if b.kind in ("trap", "confront"):
             assert set(b.exhibit) == {"kind", "text"}
 
 
-def test_no_topic_is_raised_twice_and_the_plan_is_capped():
+def test_reasoning_questions_come_once_their_ingredients_are_known():
+    game = Game.new(1, T0)
+    beats = Player(game).play()
+    kinds = [b.slot for b in beats if b.kind == "derive"]
+    assert kinds == ["derived:at_incident", "derived:duration"]
+    order = [b.slot for b in beats]
+    assert order.index("derived:at_incident") > order.index("left_at")
+
+
+def test_no_question_is_asked_twice_and_the_game_is_capped():
+    """Leaning on something you answered (a false claim) is pressure, not circling:
+    but no plain question, confrontation or false claim may repeat."""
     for seed in range(60):
-        for wrong, missing in (((), ()), (("where", "food", "left_at"), ("clothing",)), ((), ("where", "food"))):
-            slots = [b.slot for b in play(started(seed, wrong, missing))]
-            assert len(slots) == len(set(slots)) and len(slots) <= MAX_BEATS, (seed, slots)
+        for wrong in ((), ("where", "food", "left_at")):
+            beats = Player(Game.new(seed, T0), wrong=wrong).play()
+            for kind in ("ask", "confront", "trap", "derive"):
+                slots = [b.slot for b in beats if b.kind == kind]
+                assert len(slots) == len(set(slots)), (seed, kind, slots)
+            assert len(beats) <= MAX_BEATS
 
 
-def test_a_flawless_statement_gets_no_confrontation_but_still_gets_pressure():
-    kinds = [b.kind for b in play(started())]
-    assert "confront" not in kinds and kinds.count("trap") == 2 and "derive" in kinds
-
-
-def test_repeat_does_not_repeat_the_question():
-    game = started()
-    first = game.next_beat(T0)
-    again = game.next_beat(T0 + 1)
-    assert again.repeat and again.slot == first.slot and again.instruction == REPEAT_NOTE
+def test_a_full_clean_game_covers_the_evening_with_pressure_in_between():
+    kinds = [b.kind for b in Player(Game.new(1, T0)).play()]
+    assert kinds.count("ask") == 8 and kinds.count("trap") == 2 and kinds.count("derive") == 2
+    assert kinds[:2] == ["ask", "ask"] and "trap" in kinds[2:4]  # pressure starts early, not at the end
 
 
 def test_wraps_when_time_budget_is_spent():
-    game = started()
-    beat = game.next_beat(T0)
-    game.log_answer(beat.slot, "matches", "w")
+    game = Game.new(1, T0)
+    first = game.next_beat(T0)
+    game.turn(phrase(first.slot, game.case.facts[first.slot]), 500)
     assert game.next_beat(T0 + BUDGET_S).kind == "wrap"
 
 
-# --- validating what the persona sends -----------------------------------------------
-def test_log_without_or_for_the_wrong_question_is_refused():
-    game = started()
-    raises("no_such_question", lambda: game.log_answer("where", "matches", "x"))
-    beat = game.next_beat(T0)
-    other = next(s for s in FACTS if s != beat.slot)
-    raises("no_such_question", lambda: game.log_answer(other, "matches", "x"))
+def test_an_open_question_gets_a_short_grace_then_the_game_wraps():
+    game = Game.new(1, T0)
+    game.next_beat(T0)
+    assert game.next_beat(T0 + BUDGET_S + 1).repeat  # still waiting for the answer
+    assert game.next_beat(T0 + BUDGET_S + GRACE_S).kind == "wrap"
 
 
-def test_verdict_and_quote_rules():
-    game = started()
-    beat = game.next_beat(T0)
+def test_repeat_of_a_hard_move_does_not_repeat_the_wording():
+    game = Game.new(1, T0)
+    Player(game, wrong={"arrived_at"}).say("arrived_at", wrong_value(game.case, "arrived_at"))
+    game.next_beat(T0)
+    game.turn(phrase("arrived_at", wrong_value(game.case, "arrived_at")), 500)
+    confront = game.next_beat(T0)
+    again = game.next_beat(T0 + 1)
+    assert again.repeat and again.slot == confront.slot and again.instruction == REPEAT_NOTE
+
+
+# --- validating what the persona sends (hard moves only) --------------------------------
+def at_a_confrontation():
+    game = Game.new(1, T0)
+    first = game.next_beat(T0)
+    game.turn(phrase(first.slot, wrong_value(game.case, first.slot)), 800)
+    return game, game.next_beat(T0)
+
+
+def test_log_validation():
+    game, beat = at_a_confrontation()
+    raises("no_such_question", lambda: game.log_answer("where" if beat.slot != "where" else "food", "matches", "x"))
     raises("bad_verdict", lambda: game.log_answer(beat.slot, "banana", "x"))
     raises("bad_verdict", lambda: game.log_answer(beat.slot, "noted", "x"))
     raises("no_quote", lambda: game.log_answer(beat.slot, "matches", "  "))
 
 
 def test_first_unclear_gets_a_retry_second_is_recorded():
-    game = started()
-    beat = game.next_beat(T0)
+    game, beat = at_a_confrontation()
     n = len(game.entries)
     assert game.log_answer(beat.slot, "unclear", "mumble") is None and len(game.entries) == n
     assert game.next_beat(T0).repeat
     assert game.log_answer(beat.slot, "unclear", "still").verdict == "unclear"
 
 
-def test_nothing_works_after_finish():
-    game = started()
-    game.finish()
-    raises("game_over", lambda: game.next_beat(T0))
-    raises("game_over", lambda: game.log_answer("where", "matches", "x"))
-
-
-def test_latency_is_clamped_and_exhibit_text_is_kept_as_evidence():
-    game = started(wrong={"where"})
-    beat = game.next_beat(T0)
+def test_exhibit_text_and_clamped_latency_are_kept_as_evidence():
+    game, beat = at_a_confrontation()
     entry = game.log_answer(beat.slot, "matches", "ok fair", latency_ms=10**9)
     assert entry.latency_ms == 120_000 and entry.shown == beat.exhibit["text"]
 
 
-# --- act 3: scoring and the pass mark ---------------------------------------------------
-def result(game, tells=QUICK):
-    if tells is not None:
-        game.set_tells(tells)
-    return game.finish()
+def test_nothing_works_after_finish():
+    game = Game.new(1, T0)
+    game.finish()
+    raises("game_over", lambda: game.next_beat(T0))
+    raises("game_over", lambda: game.turn("x", 1))
+    raises("game_over", lambda: game.log_answer("where", "matches", "x"))
 
 
-def test_flawless_quick_run_is_cleared_with_100():
-    game = started()
-    play(game)
+# --- the verdict -------------------------------------------------------------------------
+def test_flawless_quick_game_is_cleared_with_100():
+    game = Game.new(4, T0)
+    Player(game).play()
     r = result(game)
     assert r["score"] == 100 and r["outcome"] == "cleared" and r["say"] == "Your alibi holds. You're free to go."
 
 
-def test_a_bad_statement_and_caving_is_charged_with_the_exact_line():
-    game = started(wrong={"where", "food", "left_at", "clothing"}, missing={"paid_with"})
-    play(game, {"confront": "contradicts", "trap": "contradicts", "derive": "contradicts", "ask": "contradicts"})
+def test_a_bad_story_and_caving_is_charged_with_the_exact_line():
+    game = Game.new(4, T0)
+    Player(game, wrong=set(CORE_ORDER)).play({"confront": "contradicts", "trap": "contradicts", "derive": "contradicts"})
     r = result(game)
     assert r["outcome"] == "charged" and r["say"] == "We have enough evidence to charge you."
 
 
-def test_pass_mark_is_85_and_one_mistake_can_cross_it():
+def test_pass_mark_is_85_and_slips_can_cross_it():
     assert PASS_SCORE == 85
-    clean = started()
-    play(clean)
+    clean = Game.new(4, T0)
+    Player(clean).play()
     assert result(clean)["outcome"] == "cleared"
-    slip = started(wrong={"where", "food"})
-    play(slip, {"confront": "contradicts", "trap": "contradicts"})
+    slip = Game.new(4, T0)
+    Player(slip, wrong={"where", "food"}).play({"confront": "contradicts", "trap": "contradicts"})
     r = result(slip)
     assert r["score"] < PASS_SCORE and r["outcome"] == "charged"
 
 
 def test_long_pauses_alone_can_get_you_charged():
-    game = started()
-    play(game, latency=SLOW_MS + 3000)
+    game = Game.new(4, T0)
+    Player(game, latency=SLOW_MS + 3000).play()
     r = result(game)
     assert r["hesitations"]["count"] == r["hesitations"]["of"] > 0
     assert r["outcome"] == "charged" and "seconds to start answering" in " ".join(r["highlights"])
 
 
 def test_hedging_costs_points_and_is_called_out():
-    clean = started()
-    play(clean)
-    hedgy = started()
-    play(hedgy)
+    clean = Game.new(4, T0)
+    Player(clean).play()
+    hedgy = Game.new(4, T0)
+    Player(hedgy).play()
     r = result(hedgy, {**QUICK, "hedges": 7, "hedge_terms": {"i think": 7}})
-    assert r["score"] < result(clean)["score"] and "hedged 7 times" in " ".join(r["highlights"])
-    assert r["parts"]["hedging"]["right"] == 0
+    assert r["score"] < result(clean)["score"] and "hedged 7 times" in " ".join(r["highlights"]) and r["parts"]["hedging"]["right"] == 0
 
 
 def test_without_tells_the_hedging_part_is_absent():
-    game = started()
-    play(game)
+    game = Game.new(4, T0)
+    Player(game).play()
     assert "hedging" not in result(game, tells=None)["parts"]
 
 
-def test_highlights_quote_mistakes_and_doubling_down():
-    game = started(wrong={"where"})
-    play(game, {"confront": "contradicts"})
-    text = " ".join(result(game)["highlights"])
-    assert "I said where" in text
+def test_highlights_quote_the_players_own_words():
+    game = Game.new(4, T0)
+    Player(game, wrong={"arrived_at"}).play({"confront": "contradicts"})
+    assert 'about when you arrived, and the record says otherwise' in " ".join(result(game)["highlights"])
 
 
 def test_no_evidence_means_no_verdict():
@@ -274,38 +317,418 @@ def test_no_evidence_means_no_verdict():
     assert r["outcome"] is None and r["say"].startswith("There wasn't enough")
 
 
-def test_board_exposes_phase_pending_question_and_exhibit():
-    game = started(wrong={"where"})
-    beat = game.next_beat(T0)
+def test_board_exposes_pending_question_and_exhibit():
+    game, beat = at_a_confrontation()
     board = game.board(T0 + 12)
-    assert board["phase"] == "confront" and board["elapsed"] == 12
-    assert board["pending"]["slot"] == beat.slot and board["pending"]["exhibit"] == beat.exhibit
-    assert len(board["entries"]) == 8
+    assert board["elapsed"] == 12 and board["pending"]["slot"] == beat.slot and board["pending"]["exhibit"] == beat.exhibit
+    assert len(board["entries"]) == 1
 
 
-# --- live listening feeds the statement ----------------------------------------------
-def test_hear_updates_while_talking_and_stops_after_the_statement():
+# --- her reports on plain questions (the persona-led loop) --------------------------------
+def test_a_report_on_a_plain_question_records_it_with_the_claimed_value():
     game = Game.new(1, T0)
-    heard = game.hear(f"We got there at {game.case.facts['arrived_at'].split()[0]} and went to the arcade")
-    assert {h["slot"] for h in heard} >= {"arrived_at"}
-    game.record_statement([])
-    assert game.hear("anything else") == list(game.heard.values())  # frozen once recorded
+    beat = game.next_beat(T0)
+    game.hear("I arrived at 8:15 PM")
+    entry = game.log_answer(beat.slot, "contradicts", "eight fifteen", 900)
+    assert entry.kind == "ask" and entry.value == "8:15 PM" and entry.latency_ms == 900
+    assert game.next_beat(T0).kind == "confront"  # the mistake is challenged on the same slot
+
+    fresh = Game.new(1, T0)
+    slot = fresh.next_beat(T0).slot
+    assert fresh.log_answer(slot, "matches", "yes that").value == fresh.case.facts[slot]  # said the true value
 
 
-def test_statement_entries_carry_the_claimed_value_for_the_timeline():
+def test_the_error_names_the_slot_she_should_have_used():
     game = Game.new(1, T0)
-    game.hear("I left at ten o'clock and had ramen")
-    game.record_statement([{"slot": "left_at", "verdict": "contradicts", "quote": "ten o'clock"}, {"slot": "where", "verdict": "matches", "quote": "x"}])
-    by = {e.slot: e for e in game.entries if e.kind == "statement"}
-    assert by["left_at"].value == "10:00 PM"  # from the listener
-    assert by["where"].value == game.case.facts["where"]  # matches => they said the true value
-    assert by["clothing"].value is None  # not mentioned
+    beat = game.next_beat(T0)
+    try:
+        game.log_answer("arrival_time", "unclear", "x")
+    except GameError as e:
+        assert e.code == "no_such_question" and f'"{beat.slot}"' in e.message
+    else:
+        raise AssertionError("expected an error")
+    raises("no_such_question", lambda: Game.new(1, T0).log_answer("where", "matches", "x"))
 
 
-def test_fallback_scores_what_the_listener_heard_when_the_persona_never_reports():
+# --- changed stories ---------------------------------------------------------------------
+def test_the_weights_sum_to_one_and_pauses_count_for_a_fifth():
+    import re
+    src = open("backend/game.py").read()
+    weights = [float(w) for w in re.findall(r'"(?:recall|pressure|followups|composure|consistency)": \(([0-9.]+),', src)]
+    weights += [float(w) for w in re.findall(r'parts\["hedging"\] = \(([0-9.]+),', src)]
+    assert abs(sum(weights) - 1.0) < 1e-9 and 0.20 in weights
+
+
+def hear_both(game, first, second):
+    game.hear(first)
+    game.hear(first + " " + second)
+
+
+def test_a_changed_story_is_remembered_and_the_old_version_is_kept():
     game = Game.new(1, T0)
-    truth = game.case.facts
-    game.hear(f"I arrived at {truth['arrived_at'].split()[0]} and wore a purple hoodie")
-    game.record_statement([], use_heard=True)
-    by = {e.slot: e.verdict for e in game.entries if e.kind == "statement"}
-    assert by["arrived_at"] == "matches" and by["clothing"] in ("matches", "contradicts") and by["food"] == "missing"
+    hear_both(game, "I got home by taxi.", "No wait, I rode my bike.")
+    rev = game.revisions()
+    assert len(rev) == 1 and rev[0]["slot"] == "transport" and rev[0]["previous"] == ["a taxi"] and rev[0]["value"] == "your bicycle"
+
+
+def test_a_slip_of_the_listener_cannot_erase_what_was_said_earlier():
+    game = Game.new(1, T0)
+    game.hear("I got home by taxi, then I rode my bike")
+    game.hear("I rode my bike")  # a later, shorter parse must not forget the taxi
+    assert game.revisions()[0]["previous"] == ["a taxi"]
+
+
+def test_a_changed_and_wrong_detail_is_challenged_once_not_twice():
+    game = Game.new(1, T0)
+    game.hear("I got home by taxi. Actually no, I rode my bike.")
+    kinds = []
+    beat = game.next_beat(T0)
+    while beat.kind != "wrap" and len(kinds) < 14:
+        kinds.append((beat.kind, beat.slot))
+        game.log_answer(beat.slot, "matches", "w")
+        beat = game.next_beat(T0)
+    challenges = [k for k in kinds if k[1] == "transport" and k[0] in ("revision", "confront")]
+    assert challenges == [("revision", "transport")]
+
+
+def test_a_changed_story_is_confronted_with_their_own_words_and_only_twice():
+    game = Game.new(1, T0)
+    game.hear("I arrived at 7:20 PM. I got there at 8:00 PM. I got home by taxi, no, by bike. I left at 9:00 PM, no, 10:00 PM")
+    beat = game.next_beat(T0)
+    kinds = [beat.kind]
+    while beat.kind != "wrap" and len(kinds) < 14:
+        game.log_answer(beat.slot, "matches", "w")
+        beat = game.next_beat(T0)
+        kinds.append(beat.kind)
+    assert kinds.count("revision") == 2
+
+
+def test_the_revision_exhibit_quotes_both_versions():
+    game = Game.new(1, T0)
+    game.hear("I got home by taxi. Actually no, I rode my bike.")
+    beat = game.next_beat(T0)
+    assert beat.kind == "revision" and "a taxi" in beat.exhibit["text"] and "your bicycle" in beat.exhibit["text"]
+    assert beat.exhibit["kind"] == "Your own words"
+
+
+def test_changing_your_story_costs_consistency_and_is_a_stated_reason():
+    steady = Game.new(4, T0)
+    Player(steady).play()
+    shifty = Game.new(4, T0)
+    shifty.hear("I got home by taxi. Actually no, I rode my bike.")
+    Player(shifty).play()
+    r = result(shifty)
+    assert r["score"] < result(steady)["score"] and r["revisions"][0]["versions"] == ["a taxi", "your bicycle"]
+    assert 'you changed your story about how you got home, from "a taxi" to "your bicycle"' in " ".join(r["highlights"]).replace("You changed", "you changed")
+
+
+# --- the closing statement ---------------------------------------------------------------
+def test_the_charge_statement_gives_the_reasons_in_one_sentence():
+    game = Game.new(4, T0)
+    Player(game, wrong={"arrived_at", "where", "food"}).play({"confront": "contradicts", "trap": "contradicts"})
+    r = result(game)
+    assert r["statement"].startswith("We have enough evidence to charge you, because")
+    assert "about when you arrived" in r["statement"] and r["statement"].endswith(".")
+    assert r["say"] == "We have enough evidence to charge you."
+
+
+def test_a_cleared_statement_is_just_the_release_line():
+    game = Game.new(4, T0)
+    Player(game).play()
+    assert result(game)["statement"] == "Your alibi holds. You're free to go."
+
+
+def test_the_statement_names_at_most_three_reasons():
+    game = Game.new(4, T0)
+    Player(game, wrong=set(CORE_ORDER), latency=SLOW_MS + 2000).play({"confront": "contradicts", "trap": "contradicts", "derive": "contradicts"})
+    r = result(game, {**QUICK, "hedges": 9, "hedge_terms": {"i think": 9}})
+    assert r["statement"].count("because") == 1 and "because of three things." in r["statement"]
+    assert all(w in r["statement"] for w in ("First,", "Second,", "Third,")) and "Fourth" not in r["statement"]
+
+
+def test_a_changed_story_is_the_first_reason_given():
+    game = Game.new(4, T0)
+    game.hear("I got home by taxi. Actually no, I rode my bike.")
+    Player(game, wrong={"arrived_at", "where", "food"}).play({"confront": "contradicts", "revision": "contradicts", "trap": "contradicts"})
+    statement = result(game)["statement"]
+    assert statement.index("changed your story") < statement.index("the record says otherwise")
+    assert "First, you changed your story" in statement
+
+
+def test_every_move_carries_the_exact_words_she_should_say():
+    game = Game.new(1, T0)
+    seen = set()
+    beat = game.next_beat(T0)
+    for _ in range(14):
+        assert beat.say, beat
+        seen.add(beat.kind)
+        game.log_answer(None, "contradicts" if beat.kind == "ask" and len(seen) == 1 else "matches", "w")  # no slot needed
+        beat = game.next_beat(T0)
+        if beat.kind == "wrap":
+            break
+    assert {"ask", "confront", "trap", "derive"} <= seen
+
+
+def test_a_repeat_says_so_instead_of_pretending_it_is_new():
+    game = Game.new(1, T0)
+    first = game.next_beat(T0)
+    assert game.log_answer(None, "unclear", "umm") is None
+    again = game.next_beat(T0)
+    assert again.repeat and again.say.startswith("I'll ask again.") and again.say != first.say
+
+
+# --- variety: different games sound and flow differently, the same game is repeatable -----------
+def test_the_same_seed_always_phrases_things_the_same_way():
+    a, b = Game.new(9, T0), Game.new(9, T0)
+    assert a.next_beat(T0).say == b.next_beat(T0).say and a.mood == b.mood and a.order == b.order
+
+
+def test_different_games_use_different_words_moods_and_story_order():
+    games = [Game.new(s, T0) for s in range(40)]
+    assert len({g.next_beat(T0).say for g in games}) >= 2          # more than one way to ask the first question
+    assert len({g.mood for g in games}) >= 3                        # and more than one manner
+    assert len({tuple(g.order) for g in games}) >= 3                # and more than one order for the middle of the evening
+
+
+def test_the_story_order_is_always_believable():
+    for seed in range(60):
+        order = Game.new(seed, T0).order
+        assert order[:2] == ["arrived_at", "where"] and order.index("left_at") < order.index("transport")
+        assert sorted(order) == sorted(CORE_ORDER)  # nothing lost, nothing added
+
+
+def test_every_phrasing_of_every_question_is_a_real_question():
+    from backend.game import QUESTIONS
+
+    for slot, options in QUESTIONS.items():
+        assert len(options) >= 3 and all(o.strip() and (o.endswith("?") or o.endswith(".")) for o in options), slot
+
+
+def test_pressing_a_dodge_uses_different_words_from_the_first_ask():
+    for seed in range(20):
+        game = Game.new(seed, T0)
+        first = game.next_beat(T0)
+        game.log_answer(None, "unclear", "umm")
+        again = game.next_beat(T0)
+        assert again.say != first.say and again.say.startswith("I'll ask again.")
+
+
+# --- the scorecard ---------------------------------------------------------------------------
+def test_the_weights_put_answering_first():
+    import re
+    src = open("backend/game.py").read()
+    w = {k: float(v) for k, v in re.findall(r'"(recall|pressure|followups|composure|consistency)": \(([0-9.]+),', src)}
+    w["hedging"] = float(re.search(r'parts\["hedging"\] = \(([0-9.]+),', src).group(1))
+    assert abs(sum(w.values()) - 1.0) < 1e-9 and w["recall"] + w["pressure"] + w["followups"] >= 0.6 and w["composure"] == 0.20
+
+
+def test_a_flawless_game_scores_high_on_every_rating():
+    game = Game.new(4, T0)
+    Player(game).play()
+    card = result(game, {**QUICK, "avg_turn_words": 12.0})["scorecard"]
+    assert card["answers"]["score"] == 10 and card["answers"]["word"] == "strong"
+    assert card["fillers"]["score"] == 10 and card["fillers"]["word"] == "few"
+    assert card["convincing"]["score"] >= 8 and card["convincing"]["word"] == "convincing"
+
+
+def test_answering_badly_is_the_biggest_hit_to_the_card():
+    game = Game.new(4, T0)
+    Player(game, wrong=set(CORE_ORDER)).play({"confront": "contradicts", "trap": "contradicts", "derive": "contradicts"})
+    card = result(game)["scorecard"]
+    assert card["answers"]["score"] < 2 and card["answers"]["word"] == "weak" and card["convincing"]["word"] == "unconvincing"
+
+
+def test_fillers_and_restarts_lower_only_the_fluency_rating():
+    clean = Game.new(4, T0)
+    Player(clean).play()
+    messy = Game.new(4, T0)
+    Player(messy).play()
+    a = result(clean)["scorecard"]
+    b = result(messy, {**QUICK, "fillers": 7, "restarts": 3})["scorecard"]
+    assert b["fillers"]["score"] < 4 and b["fillers"]["fillers"] == 7 and b["fillers"]["restarts"] == 3 and b["fillers"]["word"] == "many"
+    assert a["answers"] == b["answers"] and a["detail"] == b["detail"]
+
+
+def test_detail_rewards_longer_answers_and_things_said_before_being_asked():
+    terse = Game.new(4, T0)
+    Player(terse).play()
+    short = result(terse, {**QUICK, "avg_turn_words": 3.0})["scorecard"]["detail"]
+    rich = Game.new(4, T0)
+    rich.hear("I arrived at 7:20 PM. We went to the arcade with Dale and I ate ramen.")
+    Player(rich).play()
+    full = result(rich, {**QUICK, "avg_turn_words": 14.0})["scorecard"]["detail"]
+    assert short["score"] < 2 and short["word"] == "thin" and full["score"] > 6 and full["volunteered"] >= 3
+
+
+def test_the_summary_is_one_speakable_sentence_built_from_the_ratings():
+    game = Game.new(4, T0)
+    Player(game).play()
+    summary = result(game)["summary"]
+    assert summary.startswith("On the whole, your answers were strong") and "your story was convincing" in summary and summary.count(".") == 1
+    messy = Game.new(4, T0)
+    Player(messy).play()
+    assert "stumbled or filled the air 9 times" in result(messy, {**QUICK, "fillers": 6, "restarts": 3})["summary"]
+
+
+def test_with_no_tells_only_the_answer_rating_is_judged():
+    game = Game.new(4, T0)
+    Player(game).play()
+    card = result(game, tells=None)["scorecard"]
+    assert card["answers"] and card["detail"] is None and card["fillers"] is None
+
+
+def test_a_charged_player_is_never_called_convincing():
+    for seed in range(30):
+        game = Game.new(seed, T0)
+        Player(game, wrong={"arrived_at", "where", "food"}).play({"confront": "contradicts", "trap": "contradicts"})
+        r = result(game)
+        if r["outcome"] == "charged":
+            assert r["scorecard"]["convincing"]["score"] <= 6.5 and r["scorecard"]["convincing"]["word"] != "convincing", seed
+
+
+def test_one_long_sentence_is_not_quoted_twice_in_the_reasons():
+    game = Game.new(4, T0)
+    game.hear("Um, we went to the library with Priya and it was fun.")
+    Player(game).play()
+    reasons = " ".join(result(game)["highlights"])
+    assert reasons.count("we went to the library with Priya") <= 1
+
+
+# --- the false-claim polarity guard (inverted in a real session) --------------------------------
+def test_phrases_from_a_real_session_are_read_correctly():
+    assert claim_polarity("No, it does not sound right to me") == "reject"   # was scored as agreeing
+    assert claim_polarity("I didn't get a hot chocolate") == "reject"        # was scored as agreeing
+    assert claim_polarity("Yeah I deny that. I didn't get a hot chocolate") == "reject"
+    assert claim_polarity("Yes, that's right") == "agree"
+    assert claim_polarity("Yeah, I was there") == "agree"
+    assert claim_polarity("Nope.") == "reject"
+    assert claim_polarity("No, that's not right") == "reject"
+    assert claim_polarity("I was at the garden cafe") is None               # gives another answer: left to the model
+    assert claim_polarity("hmm let me think") is None
+
+
+def test_a_rejection_is_scored_as_matching_even_if_the_model_said_otherwise():
+    game = Game.new(4, T0)
+    while (beat := game.next_beat(T0)).kind != "trap":
+        game.log_answer(None, "matches", "w", 800)
+    entry = game.log_answer(None, "contradicts", "No, it does not sound right to me", 800)  # the model got it backwards
+    assert entry.verdict == "matches"
+
+
+def test_agreeing_with_a_false_claim_is_scored_as_falling_for_it_even_if_the_model_said_otherwise():
+    game = Game.new(4, T0)
+    while (beat := game.next_beat(T0)).kind != "trap":
+        game.log_answer(None, "matches", "w", 800)
+    assert game.log_answer(None, "matches", "Yes, that's right", 800).verdict == "contradicts"
+
+
+def test_no_false_claim_is_worded_so_that_no_means_yes():
+    assert all("deny" not in t.lower() for t in TRAP_TAILS)
+    for seed in range(60):
+        game = Game.new(seed, T0)
+        for b in Player(game, wrong={"where"}).play():
+            if b.kind == "trap":
+                assert not b.say.lower().endswith("deny that?")
+
+
+def test_the_guard_does_not_touch_other_kinds_of_move():
+    game = Game.new(1, T0)
+    first = game.next_beat(T0)
+    assert game.log_answer(None, "contradicts", "No, I arrived at eight fifteen", 800).verdict == "contradicts"
+
+
+# --- fairness, from a real session ------------------------------------------------------------
+def real_game():
+    """The case file and the exact answers from a real session that was charged unfairly."""
+    facts = {"where": "the public library", "with_whom": "your neighbour Priya", "food": "a veggie burger", "arrived_at": "7:50 PM",
+             "left_at": "8:50 PM", "transport": "your bicycle", "clothing": "a purple hoodie", "drank": "a black coffee"}
+    base = generate_case(1)
+    return Game(Case(base.seed, base.incident_id, base.title, base.blurb, "9:00 PM", facts), T0)
+
+
+def play_real_game(game):
+    steps = [
+        ("contradicts", "I showed up at eight PM"),                        # wrong (true: 7:50)
+        ("matches", "I meant seven fifty. I did get there at seven fifty."),  # fixed when shown the record
+        ("contradicts", "I was at the public library"),                    # the MODEL got this wrong: the library is true
+        ("matches", "I ate a veggie burger"),
+        ("matches", "I drank a coffee"),
+        ("matches", "Uh, nope, that's not right"),
+        ("matches", "One of my friends, she's my neighbor Priya"),
+        ("matches", "I left around eight fifty PM, I think."),
+        ("matches", "no, that does not sound right. I left at like eight fifty"),
+        ("contradicts", "I was at home"),                                  # left at 8:50, so on the way home: fair
+    ]
+    kinds, said = [], ""
+    for verdict, quote in steps:
+        beat = game.next_beat(T0)
+        if beat.kind == "wrap":
+            break
+        kinds.append((beat.kind, beat.slot))
+        said += " " + quote  # as the page does: the listener hears the guest's words before she reports
+        game.hear(said)
+        game.log_answer(None, verdict, quote, 900)
+    return kinds
+
+
+def test_the_model_marking_the_true_answer_wrong_is_overruled_by_the_listener():
+    game = real_game()
+    play_real_game(game)
+    by_slot = {e.slot: e for e in game.entries if e.kind == "ask"}
+    assert by_slot["where"].verdict == "matches"  # "I was at the public library" IS the truth
+
+
+def test_correcting_yourself_when_shown_the_record_is_not_a_changed_story():
+    game = real_game()
+    kinds = play_real_game(game)
+    assert ("revision", "arrived_at") not in kinds
+    assert not any(k == "confront" and s == "where" for k, s in kinds)
+    r = result(game)
+    assert r["revisions"] == [] and "changed your story" not in r["statement"]
+
+
+def test_the_real_game_that_was_called_aggressive_now_clears():
+    game = real_game()
+    play_real_game(game)
+    r = result(game, {**QUICK, "hedges": 7, "hedge_terms": {"uh": 6}, "fillers": 6, "restarts": 1, "avg_turn_words": 7.3})
+    assert r["outcome"] == "cleared" and r["score"] >= 85, r["score"]
+    assert r["scorecard"]["answers"]["word"] == "strong" and r["scorecard"]["detail"]["score"] >= 4
+
+
+def test_one_mistake_is_not_charged_four_times():
+    game = real_game()
+    play_real_game(game)
+    reasons = " ".join(result(game)["highlights"])
+    assert reasons.count("when you arrived") == 0  # it was put right on the spot
+
+
+def test_at_home_is_a_fair_answer_for_someone_who_had_already_left():
+    game = real_game()
+    play_real_game(game)
+    entry = next(e for e in game.entries if e.kind == "derive")
+    assert entry.verdict == "matches"
+
+
+def test_a_wrong_answer_is_still_wrong_when_the_model_says_it_is_fine():
+    game = Game.new(1, T0)
+    beat = game.next_beat(T0)
+    wrong = wrong_value(game.case, beat.slot)
+    entry = game.log_answer(None, "matches", phrase(beat.slot, wrong))
+    assert entry.verdict == "contradicts"
+
+
+def test_a_negated_answer_is_left_to_the_model():
+    game = Game.new(1, T0)
+    first = game.next_beat(T0)
+    game.log_answer(None, "matches", phrase(first.slot, game.case.facts[first.slot]))
+    beat = game.next_beat(T0)
+    entry = game.log_answer(None, "contradicts", "I wasn't at the library, I was at home")  # a model's judgement stands
+    assert entry.verdict == "contradicts"
+
+
+def test_the_ratings_are_fair_to_ordinary_speech():
+    game = Game.new(4, T0)
+    Player(game).play()
+    card = result(game, {**QUICK, "avg_turn_words": 7.3, "fillers": 6, "restarts": 1})["scorecard"]
+    assert card["detail"]["word"] != "thin"          # 7 words an answer is normal for short questions
+    assert card["fillers"]["word"] != "many"         # six ums in a few minutes is ordinary

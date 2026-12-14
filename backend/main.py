@@ -3,6 +3,7 @@ and serves the built React app."""
 
 import logging
 import os
+import random
 import secrets
 import subprocess
 import time
@@ -15,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import persona, tells
+from . import debuglog, persona, tells
 from .game import SLOW_MS, Game, GameError
 from .persona import DELEGATION, SYSTEM_PROMPT
 from .sessions import GameStore
@@ -115,23 +116,27 @@ async def nuance_token(request: Request):
 
 
 # --- the game -----------------------------------------------------------------
-class Claim(BaseModel):
-    slot: str
-    verdict: str
-    quote: str
-
-
-class Statement(BaseModel):
-    claims: list[Claim] = Field(default_factory=list, max_length=16)
-    use_heard: bool = False  # fallback: score what the live listener caught
-
-
 class Hear(BaseModel):
     text: str = Field(default="", max_length=8000)
 
 
+class TraceEvent(BaseModel):
+    t: int | None = None
+    k: str = Field(max_length=40)
+    d: dict = Field(default_factory=dict)
+
+
+class Trace(BaseModel):
+    events: list[TraceEvent] = Field(default_factory=list, max_length=300)
+
+
+class Turn(BaseModel):
+    text: str = Field(default="", max_length=8000)
+    latency_ms: int | None = None
+
+
 class Answer(BaseModel):
-    slot: str
+    slot: str | None = None
     verdict: str
     quote: str
     latency_ms: int | None = None
@@ -146,6 +151,7 @@ class TellsIn(BaseModel):
     speech_ms: int = 0
     pauses_ms: list[int] = Field(default_factory=list, max_length=200)
     talkovers: int = 0
+    turn_words: list[int] = Field(default_factory=list, max_length=200)
 
 
 def _game(game_id: str) -> Game:
@@ -165,22 +171,17 @@ async def game_error(_: Request, exc: GameError):
 async def game_new():
     game_id, game = store.create()
     card = game.case.card()
+    first = game.next_beat(time.time())  # she leads: the opening already carries her first question
     log.info("game %s new incident=%s", game_id[:6], game.case.incident_id)
+    debuglog.write(game_id, "server", "new", {"incident": game.case.incident_id, "facts": game.case.facts, "incident_time": game.case.incident_time})
     return {
         "game_id": game_id,
         "card": card,
-        "prompts": {"opening": persona.opening_prompt(card), "record": persona.record_prompt(game.case.case_file())},
+        "prompts": {"opening": persona.opening_prompt(card, first.to_dict(), game.mood, game.case.seed), "prod": persona.prod_prompt()},
+        "first": first.to_dict(),
+        "mood": game.mood,
         "hedge_terms": HEDGES,
     }
-
-
-@app.post("/api/game/{game_id}/statement")
-async def game_statement(game_id: str, body: Statement):
-    game = _game(game_id)
-    game.record_statement([c.model_dump() for c in body.claims], use_heard=body.use_heard)
-    summary = {e.slot: e.verdict for e in game.entries if e.kind == "statement"}
-    log.info("game %s statement %s", game_id[:6], summary)
-    return {"ok": True, "board": game.board(time.time())}
 
 
 @app.post("/api/game/{game_id}/hear")
@@ -189,10 +190,30 @@ async def game_hear(game_id: str, body: Hear):
     return {"heard": game.hear(body.text)}
 
 
+@app.post("/api/game/{game_id}/turn")
+async def game_turn(game_id: str, body: Turn):
+    """The player finished speaking: resolve a plain question from what the listener caught."""
+    game = _game(game_id)
+    result = game.turn(body.text, body.latency_ms)
+    log.info("game %s turn resolved=%s final=%s latency=%s", game_id[:6], result["resolved"], result["final"], body.latency_ms)
+    debuglog.write(game_id, "server", "turn", {**result, "latency_ms": body.latency_ms, "text": body.text[-300:], "heard": {p["slot"]: p["value"] for p in game.heard.values()}})
+    return {**result, "heard": list(game.heard.values()), "board": game.board(time.time())}
+
+
+@app.post("/api/game/{game_id}/log")
+async def game_log(game_id: str, body: Trace):
+    """The page's trace of the conversation (what she said, what was said to her, what we sent)."""
+    if store.get(game_id) is None:
+        return {"ok": False}
+    for e in body.events:
+        debuglog.write(game_id, "page", e.k, e.d, e.t)
+    return {"ok": True}
+
+
 @app.post("/api/game/{game_id}/tells")
 async def game_tells(game_id: str, body: TellsIn):
     game = _game(game_id)
-    measured = tells.analyse(body.transcript, body.speech_ms, body.pauses_ms, body.talkovers)
+    measured = tells.analyse(body.transcript, body.speech_ms, body.pauses_ms, body.talkovers, body.turn_words)
     game.set_tells(measured)
     log.info("game %s tells hedges=%s pauses=%s restarts=%s", game_id[:6], measured["hedges"], measured["long_pauses"], measured["restarts"])
     flagged = bool(measured["hedges"] or measured["long_pauses"] or measured["restarts"])
@@ -202,24 +223,43 @@ async def game_tells(game_id: str, body: TellsIn):
 @app.post("/api/game/{game_id}/beat")
 async def game_beat(game_id: str, body: BeatRequest | None = None):
     game = _game(game_id)
-    beat = game.next_beat(time.time()).to_dict()
+    beat_obj = game.next_beat(time.time())
+    beat = beat_obj.to_dict()
     notes = [n[:300] for n in (body.notes if body else [])]
-    prompt = persona.beat_prompt(beat, notes) if beat["kind"] != "wrap" else None
+    if not beat_obj.repeat and game.entries:
+        last = game.entries[-1]
+        reaction = persona.reaction_note(last.kind, last.verdict)
+        if reaction:
+            notes.insert(0, reaction)
+        if last.latency_ms is not None and last.latency_ms > SLOW_MS:
+            notes.append(f"remark dryly that they took {last.latency_ms / 1000:.1f} seconds to start answering")
+    prompt = persona.beat_prompt(beat, notes, [e.__dict__ for e in game.entries], game.revisions()) if beat["kind"] != "wrap" else None
     log.info("game %s beat %s slot=%s repeat=%s", game_id[:6], beat["kind"], beat.get("slot"), beat.get("repeat", False))
+    debuglog.write(game_id, "server", "beat", {"beat": beat, "prompt": prompt})
     return {"beat": beat, "prompt": prompt, "board": game.board(time.time())}
 
 
 @app.post("/api/game/{game_id}/answer")
 async def game_answer(game_id: str, body: Answer):
+    """She reports an answer; the reply is her next move, as exact words, with her memory."""
     game = _game(game_id)
     entry = game.log_answer(body.slot, body.verdict, body.quote, body.latency_ms)
-    log.info("game %s answer slot=%s verdict=%s latency=%s", game_id[:6], body.slot, body.verdict, body.latency_ms)
-    result = {"ok": True, "board": game.board(time.time())}
-    if entry is None:
-        result["retry_prompt"] = persona.retry_prompt(body.slot)
-    elif entry.latency_ms is not None and entry.latency_ms > SLOW_MS:
-        result["hesitation_note"] = f"that the guest took {entry.latency_ms / 1000:.1f} seconds to start answering your last question, which a detective notices."
-    return result
+    log.info("game %s answer slot=%s verdict=%s latency=%s", game_id[:6], body.slot or "(open)", body.verdict, body.latency_ms)
+    now = time.time()
+    notes: list[str] = []
+    if entry is not None:
+        reaction = persona.reaction_note(entry.kind, entry.verdict)
+        if reaction:
+            notes.append(reaction)
+        if entry.latency_ms is not None and entry.latency_ms > SLOW_MS:
+            notes.append(f"remark dryly that they took {entry.latency_ms / 1000:.1f} seconds to start answering")
+    beat = game.next_beat(now).to_dict()  # after an unclear answer this is the same question, pressed once more
+    entries = [e.__dict__ for e in game.entries]
+    # She may remark on the guest's face at the dramatic moments, and now and then otherwise (never two in a row).
+    observe = beat["kind"] in ("confront", "trap", "revision") or random.Random(f"{game.case.seed}:look:{len(entries)}").random() < 0.3
+    nxt = None if beat["kind"] == "wrap" else persona.turn_result(beat, notes, entries, game.revisions(), game.mood, observe)
+    debuglog.write(game_id, "server", "answer", {**body.model_dump(), "next": beat, "result": nxt})
+    return {"ok": True, "board": game.board(now), "beat": beat, "next": nxt}
 
 
 @app.post("/api/game/{game_id}/finish")
@@ -227,6 +267,7 @@ async def game_finish(game_id: str):
     game = _game(game_id)
     result = game.finish()
     log.info("game %s finished score=%s outcome=%s", game_id[:6], result["score"], result["outcome"])
+    debuglog.write(game_id, "server", "finish", {k: result[k] for k in ("score", "outcome", "statement", "summary", "scorecard", "highlights", "revisions", "parts", "tells")})
     return {"result": result, "prompt": persona.wrap_prompt(result), "board": game.board(time.time())}
 
 

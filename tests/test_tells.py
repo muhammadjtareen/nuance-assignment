@@ -1,4 +1,4 @@
-from backend.tells import HEDGE_LIMIT, LONG_PAUSE_MS, analyse, count_hedges, count_restarts, describe
+from backend.tells import HEDGE_LIMIT, LONG_PAUSE_MS, analyse, count_fillers, count_hedges, count_restarts, describe
 
 
 def test_counts_hedges_case_insensitively_with_word_boundaries():
@@ -30,9 +30,21 @@ def test_analyse_clamps_hostile_input():
     assert t["words"] <= 3000 and t["talkovers"] == 50 and t["longest_pause_ms"] == 120_000
 
 
-def test_stuttering_is_never_measured():
-    t = analyse("b-b-but I w-w-was there", 20_000, [], 0)
-    assert set(t) == {"words", "hedges", "hedge_terms", "restarts", "wpm", "long_pauses", "longest_pause_ms", "talkovers"}
+def test_fillers_are_counted_but_not_lookalike_words():
+    assert count_fillers("Um, I was, uh, there. Ummm. Erm, hurt by an umbrella, very sure.") == 4
+    assert count_fillers("We went bowling at eight.") == 0
+
+
+def test_cutoffs_and_repeats_count_as_restarts():
+    assert count_restarts("I was with-- I forgot who I was with") == 1
+    assert count_restarts("I I was at the the library") == 2
+
+
+def test_the_measures_are_exactly_these_and_the_turn_length_is_averaged():
+    t = analyse("Uh, I was with-- the the arcade", 20_000, [], 0, [6, 10, 0, 8])
+    assert set(t) == {"words", "hedges", "hedge_terms", "restarts", "fillers", "avg_turn_words", "wpm", "long_pauses", "longest_pause_ms", "talkovers"}
+    assert t["fillers"] == 1 and t["restarts"] == 2 and t["avg_turn_words"] == 8.0
+    assert analyse("x", 1000, [], 0)["avg_turn_words"] is None
 
 
 def test_describe_uses_only_measured_numbers():

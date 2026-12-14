@@ -5,3 +5,4 @@ __pycache__/
 .venv/
 docs-ref/
 .DS_Store
+logs/

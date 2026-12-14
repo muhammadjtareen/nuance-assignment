@@ -86,3 +86,36 @@ def test_format_clock():
 def test_quotes_come_from_the_players_own_words():
     h = parse("We went to the arcade and played for ages.", case())
     assert "arcade" in h["where"]["quote"]
+
+
+def test_a_changed_story_keeps_the_earlier_version_as_previous():
+    c = case(transport="a taxi")
+    h = parse("I got home by taxi. Actually no, I rode my bike.", c)
+    assert h["transport"]["value"] == "your bicycle" and h["transport"]["previous"] == ["a taxi"] and h["transport"]["verdict"] == "contradicts"
+
+
+def test_saying_the_same_thing_twice_is_not_a_change():
+    h = parse("I took a taxi. Yes, a cab, I took a taxi.", case(transport="a taxi"))
+    assert h["transport"]["previous"] == []
+
+
+def test_a_changed_time_is_a_change_but_a_rounding_is_not():
+    c = case(left_at="9:15 PM")
+    changed = parse("I left at nine fifteen. No wait, I left at ten.", c)
+    assert changed["left_at"]["value"] == "10:00 PM" and changed["left_at"]["previous"] == ["9:15 PM"]
+    rounded = parse("I left at nine fifteen. Well, I left around nine fifteen.", c)
+    assert rounded["left_at"]["previous"] == []
+    close = parse("I left at nine ten, I mean I left at nine fifteen.", c)
+    assert close["left_at"]["previous"] == []  # within five minutes: the same answer
+
+
+def test_a_quote_is_the_sentence_they_said_not_a_slice_of_it():
+    text = "We got there early. I rode my bike home after the show, and it rained. Then I slept."
+    quote = parse(text, case())["transport"]["quote"]
+    assert quote == "I rode my bike home after the show, and it rained"
+
+
+def test_a_long_sentence_is_trimmed_at_word_boundaries():
+    long = "I think that after everything that happened that evening and the long walk across town I finally took a taxi home because it was late and cold"
+    quote = parse(long, case())["transport"]["quote"]
+    assert "taxi" in quote and len(quote) < 140 and not quote.strip("…").startswith(("ome", "ng"))

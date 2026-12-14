@@ -18,7 +18,15 @@ export function toMinutes(clock: string): number | null {
 const x = (t: number) => PAD + ((Math.min(END, Math.max(START, t)) - START) / (END - START)) * (W - PAD * 2);
 const short = (clock: string) => clock.replace(/\s*(AM|PM)/i, "").replace(/^0/, "");
 
-type Claim = { slot: string; value: string | null; verdict: string };
+export type Claim = { slot: string; value: string | null; verdict: string; previous?: string[] };
+
+/** What the player has claimed so far: the live listener's pins, overridden by recorded answers. */
+export function buildClaims(pins: Pin[], statement: Entry[]): Record<string, Claim> {
+  const map: Record<string, Claim> = {};
+  for (const p of pins) map[p.slot] = { slot: p.slot, value: p.value, verdict: p.verdict, previous: p.previous };
+  for (const e of statement) if (e.verdict !== "missing") map[e.slot] = { slot: e.slot, value: e.value, verdict: e.verdict, previous: map[e.slot]?.previous };
+  return map;
+}
 type RecordPin = { slot: string; kind: string; text: string; at: number; tone: Tone };
 
 /** Where an exhibit sits on the timeline, if it has a time at all. */
@@ -45,12 +53,7 @@ export function Timeline({
 }) {
   const incident = toMinutes(card.incident_time) ?? 21 * 60;
 
-  const claims = useMemo(() => {
-    const map: Record<string, Claim> = {};
-    for (const p of pins) map[p.slot] = { slot: p.slot, value: p.value, verdict: p.verdict };
-    for (const e of statement) if (e.verdict !== "missing") map[e.slot] = { slot: e.slot, value: e.value, verdict: e.verdict };
-    return map;
-  }, [pins, statement]);
+  const claims = useMemo(() => buildClaims(pins, statement), [pins, statement]);
 
   const records = useMemo(() => {
     const out: RecordPin[] = [];
@@ -62,7 +65,7 @@ export function Timeline({
       const tone: Tone = e.kind === "trap" ? (e.verdict === "matches" ? "meh" : "bad") : e.verdict === "matches" ? "ok" : "bad";
       out.push({ slot: e.slot, kind: e.kind === "trap" ? "On file" : "Record", text: e.shown, at, tone });
     }
-    if (exhibit && exhibitSlot) {
+    if (exhibit && exhibitSlot && exhibit.kind !== "Your own words") {
       const at = exhibitTime(exhibitSlot, exhibit.text);
       if (at !== null) out.push({ slot: exhibitSlot, kind: exhibit.kind, text: exhibit.text, at, tone: "live" });
     }
@@ -75,7 +78,7 @@ export function Timeline({
   const barTone: Tone = (arr && arr.verdict === "contradicts") || (left && left.verdict === "contradicts") ? "bad" : arr && left ? "ok" : "meh";
   const covers = aT !== null && lT !== null ? aT <= incident && incident < lT : null;
 
-  const chips = (["with_whom", "food", "clothing", "transport", "paid_with"] as const)
+  const chips = (["with_whom", "food", "clothing", "transport", "drank"] as const)
     .map((slot) => ({ slot, claim: claims[slot] }))
     .filter((c) => c.claim);
   const labelOf = (slot: string) => card.facts.find((f) => f.id === slot)?.label ?? slot;
@@ -157,7 +160,9 @@ export function Timeline({
         <ul className="tl-chips">
           {chips.map(({ slot, claim }) => (
             <li key={`${slot}-${claim.value}`} className={`chip chip--${toneOf(claim.verdict)} tl-pop`} title={labelOf(slot)}>
-              <small>{labelOf(slot).replace(/^(who|what|how) you /, "")}</small> {claim.value ?? "mentioned"}
+              <small>{labelOf(slot).replace(/^(who|what|how) you /, "")}</small>
+              {claim.previous?.length ? <del className="was">{claim.previous.join(", ")}</del> : null}
+              {claim.previous?.length ? <b className="new-statement">NEW STATEMENT</b> : null} {claim.value ?? "mentioned"}
             </li>
           ))}
         </ul>

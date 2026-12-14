@@ -1,8 +1,10 @@
+import json
 import warnings
 
 from fastapi.testclient import TestClient
 
-from backend.game import FACTS
+from backend.game import FACTS, QUESTIONS
+from backend.hear import KEYWORDS
 from backend.main import app
 from backend.sessions import MAX_GAMES, TTL_S, GameStore
 
@@ -15,71 +17,111 @@ def new_game():
     return body["game_id"], body
 
 
-def claims(wrong=(), missing=()):
-    return [{"slot": s, "verdict": "contradicts" if s in wrong else "matches", "quote": f"about {s}"} for s in FACTS if s not in missing]
+def truth_value(card, slot):
+    """The pool value whose card sentence is this game's truth for `slot`."""
+    sentence = next(f["text"] for f in card["facts"] if f["id"] == slot)
+    return next(v for v in FACTS[slot][1] if FACTS[slot][2].format(v=v) == sentence)
 
 
-def test_new_game_returns_card_prompts_and_hedge_terms_but_no_traps():
+def say(slot, value):
+    if slot == "arrived_at":
+        return f" I got there at {value}."
+    if slot == "left_at":
+        return f" I left at {value}."
+    return f" It was {KEYWORDS[slot][value][0]}."
+
+
+def report(gid, slot, verdict="matches", quote="fair enough", latency=800):
+    return client.post(f"/api/game/{gid}/answer", json={"slot": slot, "verdict": verdict, "quote": quote, "latency_ms": latency})
+
+
+def test_new_game_returns_card_prompts_and_her_first_question():
     _, body = new_game()
     assert len(body["card"]["facts"]) == 8 and "i think" in body["hedge_terms"]
-    assert "Detective Mira" in body["prompts"]["opening"] and "record_statement" in body["prompts"]["record"]
-    assert body["card"]["title"] in body["prompts"]["opening"]
+    assert body["first"]["kind"] == "ask" and body["first"]["slot"] == "arrived_at"
+    opening = body["prompts"]["opening"]
+    assert "Detective Mira" in opening and body["card"]["title"] in opening
+    assert "log_answer" in opening and any(q in opening for q in QUESTIONS["arrived_at"])  # she leads from the first breath, in exact words
+    assert "I'm waiting" in body["prompts"]["prod"]
+    for text in body["prompts"].values():
+        assert len(text) < 1900  # the API's limit on an instruction is 2,000 characters
 
 
-def test_beats_are_refused_until_the_statement_is_recorded():
+def test_no_payment_or_card_topics_anywhere_in_what_she_can_say():
+    """The platform's safety check ended a real session after gift-card talk at the verdict."""
+    gid, body = new_game()
+    text = json.dumps(body).lower()
+    for word in ("gift", "voucher", "credit card", "card details", "paid with", "till"):
+        assert word not in text.replace("still", "").replace("until", ""), word
+
+
+def test_a_report_returns_the_next_move_with_context_and_a_reaction():
+    gid, body = new_game()
+    out = report(gid, "arrived_at", "matches", "seven thirty five", 700).json()
+    assert out["ok"] and out["beat"]["kind"] == "ask" and out["beat"]["slot"] != "arrived_at"
+    nxt = out["next"]
+    assert nxt["reply"].startswith('Say exactly: "') and "unimpressed" not in nxt["reply"]  # the voice reacts; the backend only supplies the question
+    assert "Established so far" in nxt["memory"] and "seven thirty five" in nxt["memory"] and "never ask again" in nxt["memory"]
+    assert out["beat"]["say"] in QUESTIONS[out["beat"]["slot"]] and nxt["open_question"]["say"] == out["beat"]["say"] and out["beat"]["say"] in nxt["reply"]
+
+
+def test_her_memory_grows_with_every_answer():
     gid, _ = new_game()
-    r = client.post(f"/api/game/{gid}/beat")
-    assert r.status_code == 422 and r.json()["code"] == "statement_first"
+    first = report(gid, "arrived_at", "matches", "seven thirty five").json()
+    second = report(gid, first["beat"]["slot"], "matches", "the arcade").json()
+    assert second["next"]["memory"].count("they said") == 2
 
 
-def test_full_three_act_game_over_http():
+def test_a_wrong_answer_leads_straight_to_a_confrontation():
     gid, _ = new_game()
-    assert client.post(f"/api/game/{gid}/statement", json={"claims": claims(wrong={"where"})}).status_code == 200
-    t = client.post(f"/api/game/{gid}/tells", json={"transcript": "I think we went bowling maybe", "speech_ms": 30000, "pauses_ms": [3000], "talkovers": 0}).json()
-    assert t["tells"]["hedges"] == 2 and "hedged 2 times" in t["note"]
+    out = report(gid, "arrived_at", "contradicts", "eight fifteen").json()
+    assert out["beat"]["kind"] == "confront" and out["beat"]["exhibit"]["text"] in out["next"]["reply"]
+    assert "does NOT match the file" in out["next"]["memory"]
 
-    kinds = []
-    while True:
-        res = client.post(f"/api/game/{gid}/beat", json={"notes": ["that they were slow."]}).json()
-        beat = res["beat"]
+
+def test_slow_answers_are_remarked_on_in_the_next_move():
+    gid, _ = new_game()
+    out = report(gid, "arrived_at", "matches", "seven thirty five", latency=6500).json()
+    assert "6.5 seconds" in out["next"]["reply"]
+
+
+def test_a_first_unclear_gets_the_same_question_pressed_again():
+    gid, _ = new_game()
+    out = report(gid, "arrived_at", "unclear", "umm").json()
+    assert out["beat"]["slot"] == "arrived_at" and out["beat"]["repeat"] and "I'll ask again" in out["next"]["reply"]
+
+
+def test_a_made_up_slot_is_refused_with_the_right_one_named():
+    gid, _ = new_game()
+    r = report(gid, "arrival_time", "unclear", "eight fifteen")
+    assert r.status_code == 422 and r.json()["code"] == "no_such_question" and '"arrived_at"' in r.json()["message"]
+
+
+def test_turn_still_resolves_a_plain_answer_as_a_fallback():
+    gid, body = new_game()
+    out = client.post(f"/api/game/{gid}/turn", json={"text": say("arrived_at", truth_value(body["card"], "arrived_at")), "latency_ms": 640}).json()
+    assert out["resolved"] and out["final"] and out["board"]["entries"][0]["latency_ms"] == 640
+
+
+def test_caller_notes_are_included_and_bounded():
+    gid, _ = new_game()
+    res = client.post(f"/api/game/{gid}/beat", json={"notes": ["x" * 1000]}).json()
+    assert "x" * 300 in res["prompt"] and "x" * 301 not in res["prompt"]
+
+
+def test_a_full_game_run_entirely_through_her_reports_ends_in_a_verdict():
+    gid, body = new_game()
+    beat, said = body["first"], "I got there. It was fine."
+    for _ in range(20):
+        out = report(gid, beat["slot"]).json()
+        beat = out["beat"]
         if beat["kind"] == "wrap":
-            assert res["prompt"] is None
+            assert out["next"] is None
             break
-        kinds.append(beat["kind"])
-        assert beat["slot"] in res["prompt"] and "log_answer" in res["prompt"] and "that they were slow." in res["prompt"]
-        if beat["kind"] in ("trap", "confront"):
-            assert beat["exhibit"]["text"] in res["prompt"]
-        r = client.post(f"/api/game/{gid}/answer", json={"slot": beat["slot"], "verdict": "matches", "quote": "fair enough", "latency_ms": 700})
-        assert r.status_code == 200
-    assert "confront" in kinds and "trap" in kinds
-
+        assert out["next"] and out["next"]["open_question"]["say"] in out["next"]["reply"]
+    client.post(f"/api/game/{gid}/tells", json={"transcript": said, "speech_ms": 30000, "pauses_ms": [], "talkovers": 0})
     fin = client.post(f"/api/game/{gid}/finish").json()
-    assert fin["result"]["outcome"] in ("cleared", "charged") and fin["result"]["say"] in fin["prompt"]
-
-
-def test_unclear_answer_returns_a_retry_prompt_and_slow_answer_a_note():
-    gid, _ = new_game()
-    client.post(f"/api/game/{gid}/statement", json={"claims": claims(missing={"food"})})
-    beat = client.post(f"/api/game/{gid}/beat").json()["beat"]
-    r = client.post(f"/api/game/{gid}/answer", json={"slot": beat["slot"], "verdict": "unclear", "quote": "umm"}).json()
-    assert "retry_prompt" in r and beat["slot"] in r["retry_prompt"]
-    r = client.post(f"/api/game/{gid}/answer", json={"slot": beat["slot"], "verdict": "matches", "quote": "pizza", "latency_ms": 6500}).json()
-    assert "6.5 seconds" in r["hesitation_note"]
-
-
-def test_bad_tool_arguments_become_speakable_422():
-    gid, _ = new_game()
-    client.post(f"/api/game/{gid}/statement", json={"claims": claims()})
-    r = client.post(f"/api/game/{gid}/answer", json={"slot": "where", "verdict": "matches", "quote": "x"})
-    assert r.status_code == 422 and r.json()["code"] == "no_such_question" and r.json()["message"]
-    r = client.post(f"/api/game/{gid}/statement", json={"claims": []})
-    assert r.status_code == 422 and r.json()["code"] == "statement_done"
-
-
-def test_statement_with_an_unknown_slot_is_refused():
-    gid, _ = new_game()
-    r = client.post(f"/api/game/{gid}/statement", json={"claims": [{"slot": "shoe_size", "verdict": "matches", "quote": "x"}]})
-    assert r.status_code == 422 and r.json()["code"] == "bad_slot"
+    assert fin["result"]["outcome"] == "cleared" and fin["result"]["say"] in fin["prompt"]
 
 
 def test_unknown_game_is_404_with_plain_message():
@@ -87,10 +129,12 @@ def test_unknown_game_is_404_with_plain_message():
     assert r.status_code == 404 and r.json()["detail"]["code"] == "no_game"
 
 
-def test_tells_input_is_bounded():
+def test_hear_turn_and_tells_inputs_are_bounded():
     gid, _ = new_game()
-    r = client.post(f"/api/game/{gid}/tells", json={"transcript": "x" * 9000})
-    assert r.status_code == 422  # over the size limit
+    big = "x" * 9000
+    assert client.post(f"/api/game/{gid}/hear", json={"text": big}).status_code == 422
+    assert client.post(f"/api/game/{gid}/turn", json={"text": big}).status_code == 422
+    assert client.post(f"/api/game/{gid}/tells", json={"transcript": big}).status_code == 422
 
 
 def test_store_expires_and_caps():
@@ -105,17 +149,89 @@ def test_store_expires_and_caps():
     assert len(store) <= MAX_GAMES
 
 
-def test_hear_route_returns_pins_and_the_fallback_statement_uses_them():
-    gid, body = new_game()
-    facts = {f["id"]: f["text"] for f in body["card"]["facts"]}
-    arrived = facts["arrived_at"].replace("You arrived at ", "").rstrip(".").split()[0]
-    pins = client.post(f"/api/game/{gid}/hear", json={"text": f"I arrived at {arrived} and left at ten o'clock"}).json()["heard"]
-    assert {p["slot"] for p in pins} == {"arrived_at", "left_at"} and all(p["quote"] for p in pins)
-    assert client.post(f"/api/game/{gid}/statement", json={"claims": [], "use_heard": True}).status_code == 200
-    first = client.post(f"/api/game/{gid}/beat").json()["beat"]
-    assert first["kind"] in ("ask", "confront", "trap")
+def test_trace_is_written_and_a_repeated_persona_line_is_flagged(tmp_path, monkeypatch):
+    from backend import debuglog
 
-
-def test_hear_input_is_bounded():
+    monkeypatch.setattr(debuglog, "LOG_DIR", tmp_path)
     gid, _ = new_game()
-    assert client.post(f"/api/game/{gid}/hear", json={"text": "x" * 9000}).status_code == 422
+    said = "Where were you at eight o'clock, exactly?"
+    r = client.post(f"/api/game/{gid}/log", json={"events": [
+        {"t": 100, "k": "persona", "d": {"text": said, "reason": "completed"}},
+        {"t": 5000, "k": "persona", "d": {"text": "Hm. Fine. Who were you with?", "reason": "completed"}},
+        {"t": 9000, "k": "persona", "d": {"text": said.lower(), "reason": "completed"}},
+    ]})
+    assert r.json() == {"ok": True}
+    lines = [json.loads(x) for x in next(tmp_path.glob("*.jsonl")).read_text().splitlines()]
+    assert [x["kind"] for x in lines].count("persona") == 3 and any(x["kind"] == "REPEAT" for x in lines)
+
+
+def test_trace_for_an_unknown_game_is_ignored_and_bounded():
+    assert client.post("/api/game/nope/log", json={"events": []}).json() == {"ok": False}
+    gid, _ = new_game()
+    assert client.post(f"/api/game/{gid}/log", json={"events": [{"k": "x", "d": {}}] * 301}).status_code == 422
+
+
+def test_she_does_not_need_to_name_the_question_and_the_result_is_exact_words():
+    gid, _ = new_game()
+    r = client.post(f"/api/game/{gid}/answer", json={"verdict": "matches", "quote": "seven thirty five", "latency_ms": 700}).json()
+    nxt = r["next"]
+    assert r["ok"] and r["board"]["entries"][0]["slot"] == "arrived_at"
+    assert nxt["reply"].count('exactly: "') == 1 and "Nothing else." in nxt["reply"]
+    assert nxt["open_question"]["judge_their_next_answer"] and nxt["open_question"]["true_answer"]
+
+
+def test_every_kind_of_move_has_exact_words_to_say():
+    gid, body = new_game()
+    seen = {}
+    beat = body["first"]
+    for _ in range(14):
+        out = report(gid, beat["slot"], "contradicts" if beat["kind"] == "ask" and not seen else "matches").json()
+        beat = out["beat"]
+        if beat["kind"] == "wrap":
+            break
+        assert beat["say"] and beat["say"] in out["next"]["reply"]
+        seen[beat["kind"]] = beat["say"]
+    assert {"ask", "confront", "trap"} <= set(seen) and all(seen.values())
+
+
+def test_the_backend_models_rules_are_real_and_name_the_loop():
+    from backend.persona import TOOLS, TOOL_INSTRUCTIONS
+
+    assert len(TOOL_INSTRUCTIONS) > 800 and "log_answer" in TOOL_INSTRUCTIONS and "exactly" in TOOL_INSTRUCTIONS
+    assert "never ask it again" in TOOL_INSTRUCTIONS.lower() or "never ask" in TOOL_INSTRUCTIONS.lower()
+    assert set(TOOLS[0]["parameters"]["properties"]) == {"verdict", "quote"}  # no slot to get wrong
+
+
+def test_she_is_invited_to_remark_on_the_face_at_dramatic_moments_and_only_about_behaviour():
+    gid, _ = new_game()
+    out = report(gid, "arrived_at", "contradicts", "eight fifteen").json()  # next move is a confrontation
+    assert out["beat"]["kind"] == "confront" and "I notice" in out["next"]["observe"]
+    text = out["next"]["observe"].lower()
+    assert "never comment on their looks" in text and "if you cannot clearly see anything, add nothing" in text
+
+
+def test_the_manner_reaches_her_through_the_opening_and_differs_between_games():
+    manners = set()
+    for _ in range(12):
+        _, body = new_game()
+        assert body["mood"] in body["prompts"]["opening"]
+        manners.add(body["mood"])
+    assert len(manners) >= 2
+
+
+def test_the_backend_never_writes_reaction_words_or_a_second_question():
+    gid, _ = new_game()
+    out = report(gid, "arrived_at", "matches", "seven thirty five").json()["next"]
+    assert out["reply"].count("?") == 1 and "reaction" not in out["reply"].lower() and "unimpressed" not in out["reply"]
+
+
+def test_every_game_opens_by_introducing_her_and_naming_the_accusation():
+    seen_closers = set()
+    for _ in range(16):
+        _, body = new_game()
+        opening = body["prompts"]["opening"]
+        assert "Hello. I am Detective Mira. I am investigating a case tonight, and you are my prime suspect." in opening
+        assert body["card"]["title"] in opening and body["card"]["blurb"] in opening  # and what happened
+        assert opening.index("prime suspect") < opening.index("The case is") < opening.index("Then ask, exactly")
+        seen_closers.add(opening.split('prime suspect. ')[1].split('The case is')[0].strip() or opening.split("alibi")[0][-30:])
+    assert len(body["prompts"]["opening"]) < 1900
